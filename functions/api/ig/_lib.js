@@ -379,8 +379,9 @@ export async function autoAssignKit(db, mediaId, text) {
     const kits = (await db.prepare("SELECT id, keyword FROM dm_kits WHERE keyword IS NOT NULL AND keyword != ''").all()).results;
     const t = String(text || '');
     if (!t || t.length > 30 || !kits.some((k) => kitKeywords(k).some((kw) => t.includes(kw)))) return;
-    const media = await db.prepare('SELECT dm_kit_id FROM media WHERE id = ?').bind(mediaId).first();
+    const media = await db.prepare('SELECT dm_kit_id, caption FROM media WHERE id = ?').bind(mediaId).first();
     if (!media || media.dm_kit_id) return;
+    if (String(media.caption || '').includes('공동구매')) return; // 공구 글은 제품명 댓글로 오연결되므로 제외
     const rows = (await db.prepare('SELECT text FROM comments WHERE media_id = ? AND is_mine = 0 AND length(text) <= 30 LIMIT 500').bind(mediaId).all()).results;
     const pick = pickKitsForMedia(kits, { [mediaId]: rows.map((r) => r.text || '') });
     if (pick[mediaId]) await db.prepare('UPDATE media SET dm_kit_id = ? WHERE id = ? AND dm_kit_id IS NULL').bind(pick[mediaId], mediaId).run();

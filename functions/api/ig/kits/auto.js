@@ -15,6 +15,7 @@ export async function onRequestPost(context) {
   const rows = (await db.prepare(`
     SELECT c.media_id, c.text FROM comments c JOIN media m ON m.id = c.media_id
     WHERE c.is_mine = 0 AND length(c.text) <= 30 ${overwrite ? '' : 'AND m.dm_kit_id IS NULL'}
+      AND COALESCE(m.caption, '') NOT LIKE '%공동구매%' -- 공구 글은 제품명 댓글이 많아 오연결되므로 제외
   `).all()).results;
   const byMedia = {};
   for (const r of rows) (byMedia[r.media_id] = byMedia[r.media_id] || []).push(r.text || '');
