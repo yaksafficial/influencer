@@ -9,7 +9,7 @@
 //
 // GET /api/ig/gonggu    (로그인 필요) 저장된 공구 목록 + 마지막 수신 시각
 //   ?all=1 이면 진행종료 포함 전체, 기본은 오늘 이후 끝나는 것 + 최근 종료 30일
-import { json, error, readJson, now, getSetting, setSetting, timingSafeEqual } from './_lib.js';
+import { json, error, readJson, now, getSetting, setSetting, checkAgentAuth } from './_lib.js';
 
 const STAGES = new Set(['일정확정', '옵션선택', '진행예정', '진행중', '진행종료']);
 const MAX_PLANS = 600;
@@ -43,11 +43,8 @@ function clean(p) {
 
 export async function onRequestPost(context) {
   const { env, request } = context;
-  const secret = env.GONGGU_RELAY_SECRET;
-  if (!secret) return error('서버에 GONGGU_RELAY_SECRET 이 설정되지 않았습니다.', 500);
-  const auth = request.headers.get('Authorization') || '';
-  const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  if (!given || !timingSafeEqual(given, secret)) return error('인증 실패', 401);
+  const auth = checkAgentAuth(env, request);
+  if (!auth.ok) return error(auth.message, auth.status);
 
   const body = await readJson(request);
   if (!Array.isArray(body.plans)) return error('plans 배열이 필요합니다.');

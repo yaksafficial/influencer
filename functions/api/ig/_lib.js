@@ -46,6 +46,16 @@ export function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+// 맥미니 에이전트(공구 중계·상담 기록 내려받기) 인증: Authorization: Bearer <GONGGU_RELAY_SECRET>
+export function checkAgentAuth(env, request) {
+  const secret = env.GONGGU_RELAY_SECRET;
+  if (!secret) return { ok: false, status: 500, message: '서버에 GONGGU_RELAY_SECRET 이 설정되지 않았습니다.' };
+  const auth = request.headers.get('Authorization') || '';
+  const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (!given || !timingSafeEqual(given, secret)) return { ok: false, status: 401, message: '인증 실패' };
+  return { ok: true };
+}
+
 // ── 비밀번호 (PBKDF2-SHA256) ─────────────────────────────────
 
 export async function hashPassword(password, salt) {

@@ -19,8 +19,10 @@ export async function onRequest(context) {
   if (PUBLIC_PATHS.has(pathname)) {
     return context.next();
   }
-  // 맥미니 공구 중계(relay.py)는 세션 대신 GONGGU_RELAY_SECRET 으로 인증 (gonggu.js 에서 검사)
-  if (pathname === '/api/ig/gonggu' && context.request.method === 'POST') {
+  // 맥미니 에이전트는 세션 대신 GONGGU_RELAY_SECRET 으로 인증 (각 파일에서 checkAgentAuth 로 검사)
+  //  - POST /api/ig/gonggu : 공구 데이터 중계
+  //  - GET  /api/ig/cases  : 비식별 상담 기록 내려받기 (옵시디언 지식베이스·학습 루프)
+  if ((pathname === '/api/ig/gonggu' && context.request.method === 'POST') || pathname === '/api/ig/cases') {
     return context.next();
   }
 
