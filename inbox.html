@@ -172,6 +172,8 @@
     body.embedded .side .me { border-top: 0; padding: 4px 8px; }
     body.embedded .topbar { padding: 8px 14px; }
     body.embedded .split { grid-template-columns: 280px 1fr; }
+    /* 근무앱(Streamlit Cloud) 오른쪽 아래 'Manage app' 버튼에 전송 버튼이 가리지 않도록 아래 여백 */
+    body.embedded #thread { padding-bottom: 60px; }
 
     @media (max-width: 860px) {
       #app.on { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
@@ -746,8 +748,11 @@
         <div class="msgs" id="t-msgs">${d.messages.map((m) => `<div class="msg ${m.direction}">${linkify(m.text || '')}${m.attachments ? `<div class="muted">📎 ${esc(attSummary(m.attachments))}</div>` : ''}<span class="t">${fmt(m.timestamp)}${m.sent_by ? ' · ' + esc(m.sent_by) : ''}</span></div>`).join('') || '<p class="muted">메시지가 없습니다.</p>'}</div>
         <div class="composer">
           <div class="row" style="margin-bottom:6px"><select id="t-kit" class="kit-select" style="width:auto"><option value="">자료 끼워넣기…</option>${state.kits.map((k) => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select><input id="t-note" placeholder="내부 메모 (상대에게 안 보임)" value="${esc(c.note || '')}" style="flex:1" /></div>
-          <textarea id="t-text" placeholder="${w > 0 ? '메시지 입력… (Enter 전송 · Shift+Enter 줄바꿈)' : '24시간 윈도우가 닫혀 전송이 실패할 수 있습니다.'}">${esc(keep)}</textarea>
-          <div class="row" style="margin-top:6px;justify-content:flex-end"><span class="muted" style="margin-right:auto">Enter 전송 · Shift+Enter 줄바꿈 · ${esc(state.me.name)} 이름으로 기록 (인스타에는 내 계정으로 표시)</span><button class="primary" id="t-send">전송 ➤</button></div>
+          <div class="row" style="align-items:stretch;flex-wrap:nowrap;gap:8px">
+            <textarea id="t-text" style="flex:1" placeholder="${w > 0 ? '메시지 입력… (Enter 전송 · Shift+Enter 줄바꿈)' : '24시간 윈도우가 닫혀 전송이 실패할 수 있습니다.'}">${esc(keep)}</textarea>
+            <button class="primary" id="t-send" style="min-width:84px;font-size:14px">전송 ➤</button>
+          </div>
+          <div class="muted" style="margin-top:4px">Enter 전송 · Shift+Enter 줄바꿈 · ${esc(state.me.name)} 이름으로 기록 (인스타에는 내 계정으로 표시)</div>
         </div></div>`;
       const box = $('#t-msgs'); box.scrollTop = box.scrollHeight;
       $('#t-kit').addEventListener('change', (e) => { const k = state.kits.find((x) => x.id == e.target.value); if (k) { $('#t-text').value = ($('#t-text').value ? $('#t-text').value + '\n' : '') + k.text; } e.target.value = ''; });
