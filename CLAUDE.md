@@ -61,7 +61,7 @@ influencer/
 - **단일 파일 유지**: 각 페이지는 HTML 하나에 CSS + JS 포함. 외부 파일 분리 금지.
 - **빌드 없음**: 정적 호스팅. Cloudflare Pages 배포.
 - **토큰/키 하드코딩 금지**: 사용자가 UI에서 로그인 또는 직접 입력. localStorage에 저장.
-  - 예외: `inbox.html` 은 직원과 데이터를 공유해야 하므로 서버(Pages Functions + D1)를 사용. 비밀값은 Cloudflare 환경변수(`IG_APP_SECRET`, `IG_WEBHOOK_VERIFY_TOKEN`, `INBOX_ADMIN_PASSWORD`, `CS_SSO_SECRET`)에만 둔다.
+  - 예외: `inbox.html` 은 직원과 데이터를 공유해야 하므로 서버(Pages Functions + D1)를 사용. 비밀값은 Cloudflare 환경변수(`IG_APP_SECRET`, `IG_WEBHOOK_VERIFY_TOKEN`, `INBOX_ADMIN_PASSWORD`, `CS_SSO_SECRET`, `GONGGU_RELAY_SECRET`)에만 둔다.
 - **CSS 변수 사용**: 테마 색상은 `--accent` (RGB), `--accent-hex` (HEX) 변수 사용.
 - **pseudo-element 사용 금지**: html2canvas 호환성 문제로 실제 DOM 요소 사용 (`.calendar-bg`, `.week-line`, `.date-circle`).
 
@@ -70,7 +70,7 @@ influencer/
 ### index.html (공동구매 캘린더)
 - 친한스토어 REST API로 공구 데이터 실시간 연동 (대시보드와 인증 공유)
 - Bearer JWT 토큰 인증 (ID/PW + 2FA), `dashboard_bearer_token` localStorage 키 공유
-- 상태 코드 필터: T4(확정), T6(진행중), T8(진행완료), Y0(정산대기)만 표시
+- 상태 코드 필터: T4(일정확정), T6(옵션선택), T8(진행예정), Y0(진행중)만 표시 (Y8=진행종료, C0·C4=취소 — 2026-12 관리자 화면 탭 건수로 확인)
 - 인스타그램 4:5 비율 캘린더 자동 생성
 - 제품명/설명/배지 인라인 편집, 테마 색상 변경, PNG 다운로드
 
@@ -112,6 +112,7 @@ influencer/
 - DM: Enter 전송/Shift+Enter 줄바꿈(한글 조합 중 무시), [안 읽음으로](CS 내부 표시만). 동기화 건너뛰기 기준은 `conversations.api_synced_at`(웹훅이 last_message_at 을 올려도 다른 앱 답장 누락 안 되게)
 - 근무앱 자동 로그인: `GET /api/ig/sso?u=이름&ts=초&sig=HMAC-SHA256(CS_SSO_SECRET, "이름.초")` (유효 10분) → 세션 생성 후 /inbox.html. 기본 권한 명훈약사=owner, 지우약사=staff (`CS_SSO_USERS` 로 변경). 근무앱(yaksa-work-app) `lib/sso.py` 가 같은 방식으로 서명
 - D1 적용: `wrangler d1 execute influencer-inbox --remote --file=db/schema.sql`
+- 공구 데이터(상담 초안용): 맥미니 `~/Desktop/AI/claude/projects/gonggu-relay/relay.py` 가 친한스토어 어드민 API(`api.store.friendly-pharmacist.com`, 기본 python User-Agent 는 403 → 브라우저 UA 필요)에서 일정확정·옵션선택·진행예정·진행중 + 최근 400일 진행종료를 받아 `POST /api/ig/gonggu`(Bearer `GONGGU_RELAY_SECRET`, 세션 예외)로 스냅샷 전송 → D1 `gonggu_plans`. 바뀐 행만 쓰고 스냅샷에 없는 행(취소)은 삭제. 커미션·정산·연락처는 보내지도 저장하지도 않음. 옵션선택(T6) 가격은 미확정일 수 있어 고객에게 안내하지 않음(날짜는 거의 확정). 토큰·설정은 맥미니 `~/.config/yaksa/`(권한 600)
 
 ### dashboard.html (공구 매출 대시보드)
 - 친한스토어 어드민 REST API 직접 호출 (캘린더와 인증 토큰 공유)

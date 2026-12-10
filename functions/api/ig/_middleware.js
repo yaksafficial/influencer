@@ -19,6 +19,10 @@ export async function onRequest(context) {
   if (PUBLIC_PATHS.has(pathname)) {
     return context.next();
   }
+  // 맥미니 공구 중계(relay.py)는 세션 대신 GONGGU_RELAY_SECRET 으로 인증 (gonggu.js 에서 검사)
+  if (pathname === '/api/ig/gonggu' && context.request.method === 'POST') {
+    return context.next();
+  }
 
   const session = await getSession(context);
   if (!session) {

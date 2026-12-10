@@ -136,3 +136,21 @@ CREATE TABLE IF NOT EXISTS settings (
   key    TEXT PRIMARY KEY,
   value  TEXT
 );
+
+-- 공구 일정·구성·공구가 (맥미니 중계 스크립트가 친한스토어 어드민에서 받아 하루 몇 회 전송)
+-- 고객 답변 초안용. 정산·커미션·연락처 등 내부 정보는 저장하지 않는다.
+-- stage: 일정확정 | 옵션선택 | 진행예정 | 진행중 | 진행종료  (취소 C0/C4 는 받지 않음)
+CREATE TABLE IF NOT EXISTS gonggu_plans (
+  plan_idx     INTEGER PRIMARY KEY,   -- 친한스토어 group_purchase_plan_idx
+  title        TEXT NOT NULL,
+  brand        TEXT,
+  step_code    TEXT,                  -- T4 T6 T8 Y0 Y8
+  stage        TEXT,
+  start_at     TEXT,                  -- 'YYYY-MM-DDTHH:MM:SS' (KST)
+  end_at       TEXT,
+  products     TEXT,                  -- JSON [{name, alias, category}]
+  options      TEXT,                  -- JSON [{name, box_count, sale_price, discount_rate, price, gift}] (진행종료는 비움)
+  comment_event INTEGER DEFAULT 0,    -- 댓글 이벤트 여부
+  synced_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gonggu_start ON gonggu_plans (start_at);
