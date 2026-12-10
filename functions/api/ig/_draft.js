@@ -88,18 +88,26 @@ async function pastCases(db, terms, exclude) {
 }
 
 const GENERIC = new Set(['ydy', '퓨어', '파이토', '액티브', '제품', '비교', '선택', '가이드', '올', '함유', '100', '에스엘비']);
-async function knowledge(db, text, terms) {
+function matchProducts(prods, text) {
   const t = String(text || '').toLowerCase().replace(/\s+/g, '');
-  const prods = (await db.prepare('SELECT product, MAX(aliases) AS aliases FROM kb_chunks GROUP BY product').all()).results;
-  const matched = [];
+  const out = [];
+  if (!t) return out;
   for (const p of prods) {
     const names = [
       ...String(p.aliases || '').split(','),
       ...String(p.product || '').replace(/[()·]/g, ' ').split(/\s+/),
       String(p.product || ''),
     ].map((s) => s.toLowerCase().replace(/\s+/g, '')).filter((s) => s.length >= 2 && !GENERIC.has(s));
-    if (names.some((n) => t.includes(n))) matched.push(p.product);
+    if (names.some((n) => t.includes(n))) out.push(p.product);
   }
+  return out;
+}
+
+// 질문에 나온 제품 먼저, 그다음 게시물 캡션(앞부분)에 나온 제품 — 댓글은 보통 그 게시물 제품 이야기라서
+async function knowledge(db, text, terms, caption) {
+  const prods = (await db.prepare('SELECT product, MAX(aliases) AS aliases FROM kb_chunks GROUP BY product').all()).results;
+  const matched = matchProducts(prods, text);
+  for (const p of matchProducts(prods, String(caption || '').slice(0, 300))) if (!matched.includes(p)) matched.push(p);
   let rows = [];
   if (matched.length) {
     const marks = matched.slice(0, 6).map(() => '?').join(',');
@@ -279,7 +287,7 @@ export async function generateDraft(env, type, id, by) {
   const terms = extractTerms(t.raw);
   const [cases, kb, gonggu, docs] = await Promise.all([
     pastCases(db, terms, t.exclude),
-    knowledge(db, t.raw, terms),
+    knowledge(db, t.raw, terms, t.post),
     gongguContext(db),
     kbDocs(db),
   ]);
