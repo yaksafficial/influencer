@@ -113,6 +113,7 @@ influencer/
 - 근무앱 자동 로그인: `GET /api/ig/sso?u=이름&ts=초&sig=HMAC-SHA256(CS_SSO_SECRET, "이름.초")` (유효 10분) → 세션 생성 후 /inbox.html. 기본 권한 명훈약사=owner, 지우약사=staff (`CS_SSO_USERS` 로 변경). 근무앱(yaksa-work-app) `lib/sso.py` 가 같은 방식으로 서명
 - D1 적용: `wrangler d1 execute influencer-inbox --remote --file=db/schema.sql`
 - 공구 데이터(상담 초안용): 맥미니 `~/yaksa-agent/gonggu-relay/relay.py`(launchd `com.yaksa.gonggu-relay`, 매일 07:10·12:10·17:10·22:10, 로그 `logs/relay.log`. 바탕화면은 macOS 보호 폴더라 예약 실행 불가)가 친한스토어 어드민 API(`api.store.friendly-pharmacist.com`, 기본 python User-Agent 는 403 → 브라우저 UA 필요)에서 일정확정·옵션선택·진행예정·진행중 + 최근 400일 진행종료를 받아 `POST /api/ig/gonggu`(Bearer `GONGGU_RELAY_SECRET`, 세션 예외)로 스냅샷 전송 → D1 `gonggu_plans`. 바뀐 행만 쓰고 스냅샷에 없는 행(취소)은 삭제. 커미션·정산·연락처는 보내지도 저장하지도 않음. 옵션선택(T6) 가격은 미확정일 수 있어 고객에게 안내하지 않음(날짜는 거의 확정). 토큰·설정은 맥미니 `~/.config/yaksa/`(권한 600)
+- 상담 기록 내려받기: `GET /api/ig/cases?since=<ms>` (Bearer `GONGGU_RELAY_SECRET`, 세션 예외). 고객 댓글→우리 답글, DM 고객 묶음→우리 답장 묶음을 비식별(@아이디·전화·이메일·구매번호·호칭 이름 제거, 대화는 해시) 후 반환. 맥미니 `~/yaksa-agent/gonggu-relay/cases_sync.py`(launchd `com.yaksa.cases-sync`, 매일 23:40)가 옵시디언 보관함 `~/yaksa-agent/상담지식/`(스타일 가이드·판단 기준·월별 사례·cases.jsonl)에 누적. **고객 상담 내용은 이 공개 저장소에 절대 커밋하지 않는다.**
 
 ### dashboard.html (공구 매출 대시보드)
 - 친한스토어 어드민 REST API 직접 호출 (캘린더와 인증 토큰 공유)
