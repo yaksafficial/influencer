@@ -1,5 +1,5 @@
 // 게시물 목록 (D1 캐시) / 동기화 / 게시물별 기본 자료(킷) 설정
-import { json, error, readJson, getAccount, refreshTokenIfNeeded, igFetch, toMs, now, logActivity, isRateLimited, RATE_LIMIT_MSG } from './_lib.js';
+import { json, error, readJson, getAccount, refreshTokenIfNeeded, igFetch, toMs, now, logActivity, isRateLimited, RATE_LIMIT_MSG, fillMissingMedia } from './_lib.js';
 
 const FIELDS = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count';
 
@@ -50,8 +50,11 @@ export async function onRequestGet(context) {
       (SELECT COUNT(*) FROM comments c WHERE c.media_id = m.id AND c.is_mine = 0 AND c.private_reply_sent_at IS NULL AND c.timestamp > ?) AS sendable_comments,
       (SELECT MAX(timestamp) FROM comments c WHERE c.media_id = m.id AND c.is_mine = 0) AS last_comment_at
     FROM media m LEFT JOIN dm_kits k ON k.id = m.dm_kit_id
-    ORDER BY COALESCE(m.timestamp, 0) DESC
+    ORDER BY ${url.searchParams.get('sort') === 'posted' ? 'COALESCE(m.timestamp, 0) DESC' : 'COALESCE(last_comment_at, 0) DESC, COALESCE(m.timestamp, 0) DESC'}
   `).bind(now() - 7 * 86400000).all();
+
+  // 캡션이 비어 있는 게시물은 응답 후 백그라운드로 몇 개씩 채움
+  if (rows.results.some((m) => m.caption == null)) context.waitUntil(fillMissingMedia(env, 5));
 
   return json({ ok: true, media: rows.results });
 }

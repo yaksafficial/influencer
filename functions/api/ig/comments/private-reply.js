@@ -85,19 +85,29 @@ export async function onRequestPost(context) {
   if (!account) return error('Instagram 계정이 연결되지 않았습니다.', 409);
   account = await refreshTokenIfNeeded(env, db, account);
 
+  // kit_id: 숫자 = 그 자료로 전부 발송, 'auto' = 댓글마다 그 게시물에 연결된 자료로 발송
+  const perPost = body.kit_id === 'auto';
   let kit = null;
-  if (body.kit_id) {
+  if (body.kit_id && !perPost) {
     kit = await db.prepare('SELECT * FROM dm_kits WHERE id = ?').bind(Number(body.kit_id)).first();
     if (!kit) return error('자료(킷)를 찾을 수 없습니다.', 404);
   }
-  if (!kit && !String(body.text || '').trim()) return error('kit_id 또는 text 중 하나는 필요합니다.');
+  if (!perPost && !kit && !String(body.text || '').trim()) return error('kit_id 또는 text 중 하나는 필요합니다.');
 
   const who = context.data.session.name;
   const results = [];
+  const kitCache = {};
   for (const id of ids) {
-    const c = await db.prepare('SELECT * FROM comments WHERE id = ?').bind(id).first();
+    const c = await db.prepare('SELECT c.*, m.dm_kit_id AS media_kit_id FROM comments c LEFT JOIN media m ON m.id = c.media_id WHERE c.id = ?').bind(id).first();
     if (!c) { results.push({ id, ok: false, reason: '댓글을 찾을 수 없습니다.' }); continue; }
-    results.push(await sendOne(env, db, account, c, kit, body.text, who));
+    let useKit = kit;
+    if (perPost) {
+      if (!c.media_kit_id) { results.push({ id, ok: false, reason: '이 댓글의 게시물에 연결된 자료가 없습니다.' }); continue; }
+      if (!(c.media_kit_id in kitCache)) kitCache[c.media_kit_id] = await db.prepare('SELECT * FROM dm_kits WHERE id = ?').bind(c.media_kit_id).first();
+      useKit = kitCache[c.media_kit_id];
+      if (!useKit) { results.push({ id, ok: false, reason: '연결된 자료를 찾을 수 없습니다.' }); continue; }
+    }
+    results.push(await sendOne(env, db, account, c, useKit, perPost ? '' : body.text, who));
   }
   const sent = results.filter((r) => r.ok).length;
   return json({ ok: true, sent, failed: results.length - sent, results });

@@ -76,7 +76,9 @@
     .topbar h2 { font-size: 16px; margin-right: auto; }
     .view { flex: 1; overflow: hidden; display: none; }
     .view.on { display: flex; }
-    .split { display: grid; grid-template-columns: 300px 1fr; width: 100%; height: 100%; }
+    .split { display: grid; grid-template-columns: 300px 1fr; width: 100%; flex: 1; min-height: 0; }
+    #thread { display: flex; flex-direction: column; overflow: hidden; }
+    .thread { flex: 1; min-height: 0; }
     .pane { overflow-y: auto; }
     .pane.left { border-right: 0.5px solid var(--border); background: var(--bg-secondary); }
     .pane.right { padding: 16px 18px; }
@@ -114,9 +116,9 @@
     .conv-item .name { font-weight: 600; font-size: 13px; }
     .conv-item .prev { font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
     .conv-item .tags { margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap; }
-    .thread { display: flex; flex-direction: column; height: 100%; }
+    .thread { display: flex; flex-direction: column; }
     .thread .thead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 0.5px solid var(--border); margin-bottom: 10px; }
-    .thread .msgs { flex: 1; overflow-y: auto; padding: 4px 2px; }
+    .thread .msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 2px; }
     .msg { max-width: 72%; padding: 8px 12px; border-radius: 14px; margin-bottom: 6px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; }
     .msg.in { background: var(--bg-primary); border: 0.5px solid var(--border); margin-right: auto; }
     .msg.out { background: var(--teal-bg); color: var(--text-primary); margin-left: auto; }
@@ -215,6 +217,7 @@
         <div class="topbar">
           <h2>댓글</h2>
           <input class="searchbox" data-scope="comments" placeholder="🔍 과거 답변 검색 (예: 유산균 임산부)" />
+          <select id="c-sort" style="width:auto" title="게시물 목록 정렬"><option value="activity">게시물: 최근 댓글순</option><option value="posted">게시물: 업로드순</option></select>
           <select id="c-status" style="width:auto">
             <option value="open">미처리</option><option value="done">처리완료</option><option value="all">전체</option>
           </select>
@@ -227,6 +230,7 @@
             <div class="row hidden" id="post-kit" style="margin-bottom:10px"></div>
             <div class="row" style="margin-bottom:10px">
               <label style="margin:0"><input type="checkbox" id="c-select-sendable" style="width:auto;margin-right:6px" />발송 가능한 댓글 전체 선택</label>
+              <button class="sm" id="c-select-requests" title="자료 키워드가 들어간, 아직 자료를 안 보낸 7일 이내 댓글만 선택">자료 요청 댓글만 선택</button>
               <span class="muted" id="c-count"></span>
             </div>
             <div id="comment-list"></div>
@@ -293,7 +297,7 @@
             <p class="muted" style="margin-top:8px">첨부가 설정되면 먼저 첨부로 발송을 시도하고, 실패하면 본문(링크)으로 자동 대체됩니다. 댓글 1건당 1회만 발송되므로 본문에 링크를 꼭 포함하세요.</p>
           </form>
         </div>
-        <div class="card"><h3>자료 목록</h3><div id="kit-list"></div></div>
+        <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h3 style="margin:0">자료 목록</h3><button id="kit-auto" title="댓글에 자료 키워드가 3번 이상 나온 게시물에 그 자료를 기본 자료로 연결합니다 (이미 연결된 게시물은 그대로)">게시물에 자동 연결</button></div><div id="kit-auto-result"></div><div id="kit-list"></div></div>
       </div>
     </section>
 
@@ -445,10 +449,12 @@
       if (!prev) return; // 첫 확인은 기준값만 저장
       const newC = p.c > prev.c, newM = p.m > prev.m;
       if (!newC && !newM) return;
-      if (newC && state.view === 'comments') loadComments();
+      if (newC && state.view === 'comments') { loadMedia(); loadComments(); }
       if (newM && state.view === 'dm') { loadConvs(); if (state.conv) openConv(state.conv, true); }
       loadStatus(true);
-      toast(newC && newM ? '새 댓글과 DM이 들어왔습니다.' : newC ? '새 댓글이 들어왔습니다.' : '새 DM이 들어왔습니다.');
+      const cMsg = p.lc ? `새 댓글 · @${p.lc.user || '?'}: ${p.lc.text || ''}${p.lc.caption ? ` — 게시물: ${p.lc.caption}` : ''}` : '새 댓글이 들어왔습니다.';
+      const mMsg = p.lm ? `새 DM · @${p.lm.user || '?'}: ${p.lm.text || ''}` : '새 DM이 들어왔습니다.';
+      toast(newC && newM ? `${cMsg}  |  ${mMsg}` : newC ? cMsg : mMsg, 6000);
     } catch (_) { /* 네트워크 일시 오류는 다음 확인에서 */ }
   }
 
@@ -548,6 +554,16 @@
   }
   function resetKitForm() { $('#kit-form').reset(); $('#k-id').value = ''; $('#kit-form-title').textContent = '새 자료 만들기'; $('#k-cancel').classList.add('hidden'); }
   $('#k-cancel').addEventListener('click', resetKitForm);
+  $('#kit-auto').addEventListener('click', async () => {
+    const b = $('#kit-auto'); b.disabled = true;
+    try {
+      const d = await api('kits/auto', { method: 'POST', body: {} });
+      $('#kit-auto-result').innerHTML = d.assigned.length
+        ? `<p class="muted" style="margin-bottom:8px">${d.assigned.length}개 게시물에 자료를 연결했습니다.</p><ul style="margin:0 0 12px 18px;font-size:13px">${d.assigned.map((a) => `<li>${esc(a.caption || a.media_id)} → <b>${esc(a.kit)}</b></li>`).join('')}</ul>`
+        : '<p class="muted" style="margin-bottom:8px">새로 연결할 게시물이 없습니다. (이미 연결됐거나, 키워드 댓글이 3개 미만)</p>';
+      state.media = []; loadKits(true);
+    } catch (e) { toast(e.message, 5000); } finally { b.disabled = false; }
+  });
   $('#kit-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = { id: $('#k-id').value || undefined, name: $('#k-name').value, text: $('#k-text').value, attachment_url: $('#k-url').value, attachment_type: $('#k-type').value, keyword: $('#k-keyword').value };
@@ -556,7 +572,8 @@
 
   // ── 댓글 ──
   async function loadMedia(sync) {
-    const d = await api(`media${sync ? '?sync=1' : ''}`); state.media = d.media; renderPosts();
+    const q = new URLSearchParams({ sort: $('#c-sort').value }); if (sync) q.set('sync', '1');
+    const d = await api(`media?${q}`); state.media = d.media; renderPosts();
   }
   function renderPosts() {
     const all = state.media;
@@ -601,7 +618,7 @@
         <div style="min-width:0">
           <div class="head"><span class="user">@${esc(c.from_username || c.from_user_id || '?')}</span><span class="muted">${rel(c.timestamp)} · ${fmt(c.timestamp)}</span>${c.parent_id ? '<span class="badge gray">답글</span>' : ''}${hit ? '<span class="badge amber">자료 요청?</span>' : ''}${pr}${c.status === 'done' ? `<span class="badge gray">완료${c.handled_by ? ' · ' + esc(c.handled_by) : ''}</span>` : ''}</div>
           <div class="text">${linkify(c.text)}</div>
-          ${!state.mediaId && c.media_caption != null ? `<div class="postref">게시물: ${esc((c.media_caption || '').slice(0, 60))}${c.media_permalink ? ` · <a href="${esc(c.media_permalink)}" target="_blank" rel="noopener">열기</a>` : ''}</div>` : ''}
+          ${!state.mediaId && c.media_id ? `<div class="postref">게시물: ${c.media_caption != null ? esc((c.media_caption || '(캡션 없음)').slice(0, 60)) : (c.media_synced_at ? '<span title="삭제된 게시물이거나 다른 계정과 함께 올린 게시물일 수 있습니다. 하루 뒤 다시 시도합니다.">원글 정보를 가져오지 못함</span>' : '<span title="인스타에서 원글 정보를 가져오는 중입니다. 잠시 후 자동으로 표시됩니다.">원글 정보 불러오는 중…</span>')}${c.media_permalink ? ` · <a href="${esc(c.media_permalink)}" target="_blank" rel="noopener">열기</a>` : ''}</div>` : ''}
           ${c.my_last_reply ? `<div class="myreply">↳ 내 답글: ${esc(c.my_last_reply)}</div>` : ''}
           <div class="actions">
             <button class="sm" data-act="reply">답글</button>
@@ -632,7 +649,20 @@
     });
   }
   $('#c-status').addEventListener('change', () => { state.selected.clear(); loadComments(); });
+  $('#c-sort').addEventListener('change', () => loadMedia());
   $('#c-sync').addEventListener('click', () => loadComments(true));
+  // 자료 요청 댓글: 그 게시물에 연결된 자료의 키워드(없으면 전체 자료 키워드)가 들어간 발송 가능 댓글
+  function isRequest(c) {
+    const own = c.media_kit_id ? state.kits.find((k) => k.id == c.media_kit_id) : null;
+    const kws = (own ? [own] : state.kits).flatMap((k) => (k.keyword || '').split(',').map((x) => x.trim()).filter(Boolean));
+    return kws.some((kw) => (c.text || '').includes(kw));
+  }
+  $('#c-select-requests').addEventListener('click', () => {
+    state.selected.clear();
+    state.comments.filter((c) => sendable(c) && isRequest(c)).forEach((c) => state.selected.add(c.id));
+    renderComments();
+    toast(state.selected.size ? `자료 요청 댓글 ${state.selected.size}건을 선택했습니다. [선택 댓글에 자료 DM]을 누르세요.` : '발송 가능한 자료 요청 댓글이 없습니다.');
+  });
   $('#c-select-sendable').addEventListener('change', (e) => { state.selected.clear(); if (e.target.checked) state.comments.filter(sendable).forEach((c) => state.selected.add(c.id)); renderComments(); });
   $('#c-bulk-send').addEventListener('click', () => { const cs = state.comments.filter((c) => state.selected.has(c.id) && sendable(c)); if (!cs.length) return toast('발송 가능한 댓글을 선택하세요.'); openSendModal(cs); });
 
@@ -641,16 +671,25 @@
   function openSendModal(cs) {
     sendTargets = cs;
     if (!state.kits.length) { alert('먼저 [자료] 탭에서 보낼 자료를 만들어 주세요.'); return; }
-    const defKit = cs[0].media_kit_id || (state.media.find((m) => m.id === cs[0].media_id) || {}).dm_kit_id || state.kits[0].id;
-    $('#send-kit').innerHTML = state.kits.map((k) => `<option value="${k.id}" ${k.id == defKit ? 'selected' : ''}>${esc(k.name)}${k.attachment_url ? ' (첨부)' : ''}</option>`).join('');
+    const kitOf = (c) => c.media_kit_id || (state.media.find((m) => m.id === c.media_id) || {}).dm_kit_id || null;
+    const postKits = [...new Set(cs.map(kitOf))];
+    const allLinked = postKits.every(Boolean);
+    const autoOpt = allLinked ? `<option value="auto" selected>게시물마다 연결된 자료로 보내기 (${postKits.map((id) => (state.kits.find((k) => k.id == id) || {}).name || '?').join(', ')})</option>` : '';
+    const defKit = allLinked ? null : kitOf(cs[0]) || state.kits[0].id;
+    $('#send-kit').innerHTML = autoOpt + state.kits.map((k) => `<option value="${k.id}" ${k.id == defKit ? 'selected' : ''}>${esc(k.name)}${k.attachment_url ? ' (첨부)' : ''}</option>`).join('');
+    state.sendPostKits = postKits;
     $('#send-summary').textContent = `${cs.length}명에게 발송: ${cs.slice(0, 5).map((c) => '@' + (c.from_username || c.from_user_id)).join(', ')}${cs.length > 5 ? ' 외 ' + (cs.length - 5) + '명' : ''}`;
     updatePreview(); $('#send-result').innerHTML = ''; $('#send-go').disabled = false; $('#send-modal').classList.add('on');
   }
-  function updatePreview() { const k = state.kits.find((x) => x.id == $('#send-kit').value); $('#send-preview').textContent = k ? k.text + (k.attachment_url ? `\n\n[첨부: ${k.attachment_type}] ${k.attachment_url}` : '') : ''; }
+  function updatePreview() {
+    const v = $('#send-kit').value;
+    const ids = v === 'auto' ? state.sendPostKits : [v];
+    $('#send-preview').textContent = ids.map((id) => { const k = state.kits.find((x) => x.id == id); return k ? (ids.length > 1 ? `[${k.name}]\n` : '') + k.text + (k.attachment_url ? `\n\n[첨부: ${k.attachment_type}] ${k.attachment_url}` : '') : ''; }).join('\n\n────────\n\n');
+  }
   $('#send-kit').addEventListener('change', updatePreview);
   $('#send-cancel').addEventListener('click', () => $('#send-modal').classList.remove('on'));
   $('#send-go').addEventListener('click', async () => {
-    const kitId = Number($('#send-kit').value);
+    const kitId = $('#send-kit').value === 'auto' ? 'auto' : Number($('#send-kit').value);
     if (!confirm(`${sendTargets.length}명에게 자료 DM을 발송합니다. 계속할까요?`)) return;
     $('#send-go').disabled = true; $('#send-result').innerHTML = '<p class="muted">발송 중…</p>';
     try {
@@ -701,20 +740,31 @@
           ${c.is_follower === 1 ? '<span class="badge blue">팔로워</span>' : c.is_follower === 0 ? '<span class="badge gray">비팔로워</span>' : ''}
           <span style="margin-left:auto"></span>
           <select id="t-assign" style="width:auto" class="sm"><option value="">담당 없음</option>${[state.me.name, ...(state.status && state.status.counts ? [] : [])].map((n) => `<option ${c.assigned_to === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}${c.assigned_to && c.assigned_to !== state.me.name ? `<option selected>${esc(c.assigned_to)}</option>` : ''}</select>
+          <button class="sm" id="t-unread" title="CS 목록에서 '안 읽음'으로 다시 표시합니다 (고객에게는 아무것도 보이지 않음)">안 읽음으로</button>
           <button class="sm" id="t-done">${c.status === 'done' ? '진행중으로' : '완료'}</button>
         </div>
         <div class="msgs" id="t-msgs">${d.messages.map((m) => `<div class="msg ${m.direction}">${linkify(m.text || '')}${m.attachments ? `<div class="muted">📎 ${esc(attSummary(m.attachments))}</div>` : ''}<span class="t">${fmt(m.timestamp)}${m.sent_by ? ' · ' + esc(m.sent_by) : ''}</span></div>`).join('') || '<p class="muted">메시지가 없습니다.</p>'}</div>
         <div class="composer">
           <div class="row" style="margin-bottom:6px"><select id="t-kit" class="kit-select" style="width:auto"><option value="">자료 끼워넣기…</option>${state.kits.map((k) => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select><input id="t-note" placeholder="내부 메모 (상대에게 안 보임)" value="${esc(c.note || '')}" style="flex:1" /></div>
-          <textarea id="t-text" placeholder="${w > 0 ? '메시지 입력…' : '24시간 윈도우가 닫혀 전송이 실패할 수 있습니다.'}">${esc(keep)}</textarea>
-          <div class="row" style="margin-top:6px;justify-content:flex-end"><span class="muted" style="margin-right:auto">${esc(state.me.name)} 이름으로 기록됩니다 (인스타에는 내 계정으로 표시)</span><button class="primary" id="t-send">전송</button></div>
+          <textarea id="t-text" placeholder="${w > 0 ? '메시지 입력… (Enter 전송 · Shift+Enter 줄바꿈)' : '24시간 윈도우가 닫혀 전송이 실패할 수 있습니다.'}">${esc(keep)}</textarea>
+          <div class="row" style="margin-top:6px;justify-content:flex-end"><span class="muted" style="margin-right:auto">Enter 전송 · Shift+Enter 줄바꿈 · ${esc(state.me.name)} 이름으로 기록 (인스타에는 내 계정으로 표시)</span><button class="primary" id="t-send">전송 ➤</button></div>
         </div></div>`;
       const box = $('#t-msgs'); box.scrollTop = box.scrollHeight;
       $('#t-kit').addEventListener('change', (e) => { const k = state.kits.find((x) => x.id == e.target.value); if (k) { $('#t-text').value = ($('#t-text').value ? $('#t-text').value + '\n' : '') + k.text; } e.target.value = ''; });
+      $('#t-text').addEventListener('keydown', (e) => {
+        // Enter = 전송, Shift+Enter = 줄바꿈. 한글 조합 중 Enter 는 무시 (글자 확정용)
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('#t-send').click(); }
+      });
+      $('#t-unread').addEventListener('click', async () => {
+        await api('conversations', { method: 'PATCH', body: { participant_id: pid, unread: 1 } });
+        state.conv = null; $('#thread').innerHTML = '<p class="muted">안 읽음으로 표시했습니다. 왼쪽에서 대화를 선택하세요.</p>';
+        loadConvs(); loadStatus(true); toast('안 읽음으로 표시했습니다.');
+      });
       $('#t-send').addEventListener('click', async () => {
         const text = $('#t-text').value.trim(); if (!text) return;
+        if ($('#t-send').disabled) return;
         $('#t-send').disabled = true;
-        try { await api('messages/send', { method: 'POST', body: { participant_id: pid, text } }); $('#t-text').value = ''; openConv(pid, true); loadConvs(); }
+        try { await api('messages/send', { method: 'POST', body: { participant_id: pid, text } }); $('#t-text').value = ''; openConv(pid, true); loadConvs(); toast('전송했습니다.'); }
         catch (err) { alert((err.message || '') + (err.data && err.data.hint ? '\n\n' + err.data.hint : '')); $('#t-send').disabled = false; }
       });
       $('#t-done').addEventListener('click', async () => { await api('conversations', { method: 'PATCH', body: { participant_id: pid, status: c.status === 'done' ? 'open' : 'done' } }); loadConvs(); openConv(pid, true); loadStatus(true); });
@@ -801,7 +851,7 @@
   async function loadLog() {
     try {
       const d = await api('log?limit=200');
-      const names = { login: '로그인', login_sso: '근무앱 자동 로그인', connect_instagram: 'Instagram 연결', disconnect_instagram: 'Instagram 연결 해제', sync_media: '게시물 동기화', sync_comments: '댓글 동기화', sync_conversations: 'DM 동기화', comment_reply: '댓글 답글', comment_done: '댓글 완료', comment_reopen: '댓글 미처리', comment_hide: '댓글 숨김', private_reply: '자료 DM 발송', dm_send: 'DM 전송', conversation_update: '대화 상태 변경', kit_create: '자료 생성', kit_update: '자료 수정', kit_delete: '자료 삭제', staff_upsert: '직원 등록', staff_enable: '직원 활성화', staff_disable: '직원 비활성화', set_media_kit: '게시물 자료 지정' };
+      const names = { login: '로그인', login_sso: '근무앱 자동 로그인', connect_instagram: 'Instagram 연결', disconnect_instagram: 'Instagram 연결 해제', sync_media: '게시물 동기화', sync_comments: '댓글 동기화', sync_conversations: 'DM 동기화', comment_reply: '댓글 답글', comment_done: '댓글 완료', comment_reopen: '댓글 미처리', comment_hide: '댓글 숨김', private_reply: '자료 DM 발송', dm_send: 'DM 전송', conversation_update: '대화 상태 변경', kit_create: '자료 생성', kit_update: '자료 수정', kit_delete: '자료 삭제', staff_upsert: '직원 등록', staff_enable: '직원 활성화', staff_disable: '직원 비활성화', set_media_kit: '게시물 자료 지정', kit_auto_assign: '자료 자동 연결' };
       $('#log-list').innerHTML = d.log.length ? `<table><tr><th>시각</th><th>누가</th><th>무엇을</th><th>내용</th></tr>${d.log.map((l) => `<tr><td class="muted">${fmt(l.created_at)}</td><td>${esc(l.staff_name || '')}</td><td>${esc(names[l.action] || l.action)}</td><td class="muted">${esc(l.target_id || '')} ${esc(l.detail || '')}</td></tr>`).join('')}</table>` : '<p class="muted">기록이 없습니다.</p>';
     } catch (e) { toast(e.message); }
   }

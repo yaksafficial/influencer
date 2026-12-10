@@ -1,7 +1,7 @@
 // Meta 웹훅 수신 엔드포인트 (공개 경로)
 // GET  : 구독 검증 (hub.mode / hub.verify_token / hub.challenge)
 // POST : comments / messages 이벤트 수신 → D1 저장. X-Hub-Signature-256 로 서명 검증.
-import { verifyHubSignature, getAccount, setSetting, toMs, now, fetchProfile } from './_lib.js';
+import { verifyHubSignature, getAccount, setSetting, toMs, now, fetchProfile, fillMediaInfo, autoAssignKit } from './_lib.js';
 
 export async function onRequestGet(context) {
   const url = new URL(context.request.url);
@@ -76,9 +76,15 @@ async function handlePayload(context, payload) {
         isMine ? 'done' : 'open',
         ts
       ).run();
-      // 게시물 행이 없으면 자리만 만들어 둔다 (나중에 media 동기화로 채움)
+      // 게시물 행이 없으면 만들고, 캡션·링크를 인스타에서 바로 채운다 (원글 표시용)
       if (v.media && v.media.id) {
-        await db.prepare('INSERT OR IGNORE INTO media (id, synced_at) VALUES (?, NULL)').bind(String(v.media.id)).run();
+        const mid = String(v.media.id);
+        await db.prepare('INSERT OR IGNORE INTO media (id, synced_at) VALUES (?, NULL)').bind(mid).run();
+        const row = await db.prepare('SELECT caption, synced_at FROM media WHERE id = ?').bind(mid).first();
+        if (row && row.caption == null && (!row.synced_at || now() - row.synced_at > 86400000)) {
+          context.waitUntil(fillMediaInfo(env, account, mid));
+        }
+        if (!isMine) context.waitUntil(autoAssignKit(db, mid, v.text || ''));
       }
       // 내 계정이 단 답글이면 원 댓글을 처리 완료로
       if (isMine && v.parent_id) {

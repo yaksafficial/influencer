@@ -1,5 +1,5 @@
 // 댓글 목록 / API 동기화 / 상태 변경
-import { json, error, readJson, getAccount, refreshTokenIfNeeded, igFetch, toMs, now, logActivity, isRateLimited, RATE_LIMIT_MSG } from './_lib.js';
+import { json, error, readJson, getAccount, refreshTokenIfNeeded, igFetch, toMs, now, logActivity, isRateLimited, RATE_LIMIT_MSG, fillMissingMedia } from './_lib.js';
 
 const COMMENT_FIELDS = 'id,text,timestamp,username,from{id,username},parent_id,hidden,replies{id,text,timestamp,username,from{id,username},parent_id}';
 
@@ -101,7 +101,7 @@ export async function onRequestGet(context) {
 
   const rows = await db.prepare(`
     SELECT c.*, m.caption AS media_caption, m.thumbnail_url AS media_thumb, m.media_url AS media_url, m.permalink AS media_permalink,
-           m.media_type AS media_type, m.dm_kit_id AS media_kit_id, k.name AS media_kit_name,
+           m.media_type AS media_type, m.dm_kit_id AS media_kit_id, m.synced_at AS media_synced_at, k.name AS media_kit_name,
            (SELECT COUNT(*) FROM comments r WHERE r.parent_id = c.id AND r.is_mine = 1) AS my_reply_count,
            (SELECT text FROM comments r WHERE r.parent_id = c.id AND r.is_mine = 1 ORDER BY timestamp DESC LIMIT 1) AS my_last_reply
     FROM comments c
@@ -112,6 +112,7 @@ export async function onRequestGet(context) {
     LIMIT ?
   `).bind(...binds, limit).all();
 
+  if (rows.results.some((c) => c.media_id && c.media_caption == null)) context.waitUntil(fillMissingMedia(env, 3));
   return json({ ok: true, comments: rows.results, now: now() });
 }
 

@@ -107,6 +107,9 @@ influencer/
 - 모든 IG 호출은 `/{ig_user_id}/...` 경로 + `igFetch(env, account, …)` 로 호스트 자동 선택. `IG_APP_SECRET` 은 Meta 앱 시크릿(웹훅 서명 검증)
 - 과거 응대 검색: 댓글·DM 상단 검색란 / [검색] 탭 → `GET /api/ig/search?q=&scope=all|comments|dm` (띄어쓰기 단어 AND, LIKE 부분 일치). 댓글은 원 댓글+답글 묶음, DM은 일치 메시지 앞2·뒤3 맥락. 우리 답변에 [복사]
 - 과거 기록 채우기: DM [이전 대화 더 불러오기] (`conversations?sync=1&older=1`, 커서 settings.dm_list_after, 20개씩). 댓글 동기화는 저장 수 < 인스타 댓글 수인 게시물을 최신순 12개, 게시물당 최대 3페이지(Meta 호출 36회 한도)
+- 게시물 목록 기본 정렬은 최근 댓글순(`media?sort=activity`, 업로드순은 `sort=posted`). 캡션 없는 게시물(웹훅으로 먼저 생긴 행)은 `fillMediaInfo`/`fillMissingMedia` 로 채움(실패 시 하루 뒤 재시도)
+- 자료 자동화: 자료 키워드가 짧은 댓글(30자 이내)에 3번 이상 → 게시물 기본 자료로 자동 연결(웹훅 `autoAssignKit`, [게시물에 자동 연결] `kits/auto`). 발송 `kit_id:'auto'` = 댓글마다 그 게시물의 자료. 자료 출처는 노션 '명훈약사 라이브러리' → 공개 링크 `https://cut-smile-1fe.notion.site/<페이지ID>`
+- DM: Enter 전송/Shift+Enter 줄바꿈(한글 조합 중 무시), [안 읽음으로](CS 내부 표시만). 동기화 건너뛰기 기준은 `conversations.api_synced_at`(웹훅이 last_message_at 을 올려도 다른 앱 답장 누락 안 되게)
 - 근무앱 자동 로그인: `GET /api/ig/sso?u=이름&ts=초&sig=HMAC-SHA256(CS_SSO_SECRET, "이름.초")` (유효 10분) → 세션 생성 후 /inbox.html. 기본 권한 명훈약사=owner, 지우약사=staff (`CS_SSO_USERS` 로 변경). 근무앱(yaksa-work-app) `lib/sso.py` 가 같은 방식으로 서명
 - D1 적용: `wrangler d1 execute influencer-inbox --remote --file=db/schema.sql`
 

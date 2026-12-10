@@ -350,3 +350,74 @@ export async function subscribeWebhooks(env, account, fields = 'comments,message
     return { ok: false, error: e.message, payload: e.payload };
   }
 }
+
+// ── 자료(킷) 자동 연결 ──
+// 짧은 요청 댓글(30자 이내)에 자료 키워드가 3번 이상 나오면 그 게시물의 기본 자료로 연결한다.
+const KIT_MIN_HITS = 3;
+
+function kitKeywords(kit) {
+  return String(kit.keyword || '').split(',').map((k) => k.trim()).filter(Boolean);
+}
+
+// 게시물별 짧은 댓글 목록 → { mediaId: kitId }
+export function pickKitsForMedia(kits, commentsByMedia) {
+  const out = {};
+  for (const [mediaId, texts] of Object.entries(commentsByMedia)) {
+    let best = null;
+    for (const k of kits) {
+      const n = texts.filter((t) => kitKeywords(k).some((kw) => t.includes(kw))).length;
+      if (n >= KIT_MIN_HITS && (!best || n > best.n)) best = { id: k.id, n };
+    }
+    if (best) out[mediaId] = best.id;
+  }
+  return out;
+}
+
+// 새 댓글 1건이 들어왔을 때: 자료 키워드가 들어 있고 게시물에 자료가 없으면 연결 시도 (쿼리 최대 4회)
+export async function autoAssignKit(db, mediaId, text) {
+  try {
+    const kits = (await db.prepare("SELECT id, keyword FROM dm_kits WHERE keyword IS NOT NULL AND keyword != ''").all()).results;
+    const t = String(text || '');
+    if (!t || t.length > 30 || !kits.some((k) => kitKeywords(k).some((kw) => t.includes(kw)))) return;
+    const media = await db.prepare('SELECT dm_kit_id FROM media WHERE id = ?').bind(mediaId).first();
+    if (!media || media.dm_kit_id) return;
+    const rows = (await db.prepare('SELECT text FROM comments WHERE media_id = ? AND is_mine = 0 AND length(text) <= 30 LIMIT 500').bind(mediaId).all()).results;
+    const pick = pickKitsForMedia(kits, { [mediaId]: rows.map((r) => r.text || '') });
+    if (pick[mediaId]) await db.prepare('UPDATE media SET dm_kit_id = ? WHERE id = ? AND dm_kit_id IS NULL').bind(pick[mediaId], mediaId).run();
+  } catch (_) {
+    // 자동 연결 실패는 응대에 영향 없음
+  }
+}
+
+// 캡션·링크가 없는 게시물 정보를 인스타에서 채운다 (웹훅으로 먼저 들어온 댓글의 원글 등).
+// 실패해도 synced_at 을 기록해 하루 동안은 다시 시도하지 않는다 (삭제된 글 등으로 호출이 반복되지 않게).
+export async function fillMediaInfo(env, account, mediaId) {
+  if (!account || !mediaId) return false;
+  const db = env.DB;
+  try {
+    const m = await igFetch(env, account, `/${mediaId}`, {
+      params: { fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count' },
+    });
+    await db.prepare(`
+      UPDATE media SET caption = ?, media_type = ?, media_url = ?, thumbnail_url = ?, permalink = ?, timestamp = ?,
+        comments_count = ?, like_count = ?, synced_at = ?
+      WHERE id = ?
+    `).bind(m.caption || '', m.media_type || null, m.media_url || null, m.thumbnail_url || null, m.permalink || null,
+      toMs(m.timestamp), m.comments_count || 0, m.like_count || 0, now(), String(mediaId)).run();
+    return true;
+  } catch (_) {
+    await db.prepare('UPDATE media SET synced_at = ? WHERE id = ?').bind(now(), String(mediaId)).run();
+    return false;
+  }
+}
+
+// 캡션 없는 게시물 몇 개를 백그라운드로 채운다 (목록을 열 때마다 조금씩)
+export async function fillMissingMedia(env, limit = 5) {
+  const account = await getAccount(env.DB);
+  if (!account) return;
+  const rows = await env.DB.prepare(`
+    SELECT id FROM media WHERE caption IS NULL AND (synced_at IS NULL OR synced_at < ?)
+    ORDER BY COALESCE(timestamp, 0) DESC LIMIT ?
+  `).bind(now() - 86400000, limit).all();
+  for (const r of rows.results) await fillMediaInfo(env, account, r.id);
+}

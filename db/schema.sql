@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   is_follower           INTEGER,   -- 1: 나를 팔로우함, 0: 아님, NULL: 미확인
   last_message_at       INTEGER,
   last_inbound_at       INTEGER,   -- 상대가 마지막으로 보낸 시각 (24시간 윈도우 계산)
+  api_synced_at         INTEGER,   -- 인스타에서 메시지를 받아 온 시점의 대화 갱신 시각 (동기화 건너뛰기 기준)
   last_text             TEXT,
   unread                INTEGER DEFAULT 0,
   status                TEXT DEFAULT 'open',  -- open | done

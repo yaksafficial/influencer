@@ -50,12 +50,15 @@ async function syncConversations(env, db, account, { older = false } = {}) {
     if (result.rate_limited) break;
     // 저장된 마지막 메시지 이후 변화가 없으면 메시지 조회 생략 (호출 한도 절약)
     // 단, 메시지가 하나도 저장되지 않은 대화(이전 동기화가 한도 초과로 끊긴 경우 등)는 다시 조회
+    // 기준은 '마지막으로 인스타에서 메시지를 받아 온 시점의 대화 갱신 시각'(api_synced_at).
+    // last_message_at 은 웹훅(고객 메시지)으로도 늘어나므로, 다른 앱에서 보낸 내 답장이 빠진 채
+    // 건너뛰지 않도록 쓰지 않는다.
     const known = await db.prepare(`
-      SELECT c.last_message_at, (SELECT COUNT(*) FROM messages m WHERE m.participant_id = c.participant_id) AS n
+      SELECT c.api_synced_at, (SELECT COUNT(*) FROM messages m WHERE m.participant_id = c.participant_id) AS n
       FROM conversations c WHERE c.participant_id = ?
     `).bind(pid).first();
     const updatedAt = toMs(conv.updated_time);
-    if (known && known.n > 0 && known.last_message_at && updatedAt && updatedAt <= known.last_message_at) {
+    if (known && known.n > 0 && known.api_synced_at && updatedAt && updatedAt <= known.api_synced_at) {
       result.skipped = (result.skipped || 0) + 1;
       continue;
     }
@@ -106,16 +109,17 @@ async function syncConversations(env, db, account, { older = false } = {}) {
       if (!lastAt || when > lastAt) lastAt = when;
     }
     await db.prepare(`
-      INSERT INTO conversations (participant_id, api_conversation_id, participant_username, last_message_at, last_inbound_at, last_text, unread, status, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 0, 'open', ?)
+      INSERT INTO conversations (participant_id, api_conversation_id, participant_username, last_message_at, last_inbound_at, last_text, unread, status, updated_at, api_synced_at)
+      VALUES (?, ?, ?, ?, ?, ?, 0, 'open', ?, ?)
       ON CONFLICT(participant_id) DO UPDATE SET
         api_conversation_id = excluded.api_conversation_id,
+        api_synced_at = COALESCE(excluded.api_synced_at, conversations.api_synced_at),
         participant_username = COALESCE(excluded.participant_username, conversations.participant_username),
         last_message_at = MAX(COALESCE(conversations.last_message_at, 0), COALESCE(excluded.last_message_at, 0)),
         last_inbound_at = MAX(COALESCE(conversations.last_inbound_at, 0), COALESCE(excluded.last_inbound_at, 0)),
         last_text = COALESCE(excluded.last_text, conversations.last_text),
         updated_at = excluded.updated_at
-    `).bind(pid, String(conv.id), other.username || null, lastAt, lastInbound, lastText, now()).run();
+    `).bind(pid, String(conv.id), other.username || null, lastAt, lastInbound, lastText, now(), msgs ? updatedAt || null : null).run();
     result.conversations++;
   }
   return result;
@@ -184,6 +188,7 @@ export async function onRequestPatch(context) {
   if (b.status && ['open', 'done'].includes(b.status)) { sets.push('status = ?'); binds.push(b.status); }
   if ('assigned_to' in b) { sets.push('assigned_to = ?'); binds.push(b.assigned_to || null); }
   if ('note' in b) { sets.push('note = ?'); binds.push(b.note || null); }
+  if ('unread' in b) { sets.push('unread = ?'); binds.push(b.unread ? Math.max(1, Number(b.unread) || 1) : 0); }
   if (!sets.length) return error('변경할 항목이 없습니다.');
   sets.push('updated_at = ?'); binds.push(now());
   binds.push(String(b.participant_id));
