@@ -103,8 +103,11 @@ export async function onRequestGet(context) {
     SELECT c.*, m.caption AS media_caption, m.thumbnail_url AS media_thumb, m.media_url AS media_url, m.permalink AS media_permalink,
            m.media_type AS media_type, m.dm_kit_id AS media_kit_id, m.synced_at AS media_synced_at, k.name AS media_kit_name,
            (SELECT COUNT(*) FROM comments r WHERE r.parent_id = c.id AND r.is_mine = 1) AS my_reply_count,
-           (SELECT text FROM comments r WHERE r.parent_id = c.id AND r.is_mine = 1 ORDER BY timestamp DESC LIMIT 1) AS my_last_reply
+           (SELECT text FROM comments r WHERE r.parent_id = c.id AND r.is_mine = 1 ORDER BY timestamp DESC LIMIT 1) AS my_last_reply,
+           d.draft AS draft, d.kind AS draft_kind, d.basis AS draft_basis, d.need_check AS draft_need_check,
+           d.check_reason AS draft_check_reason, d.status AS draft_status, d.error AS draft_error, d.created_at AS draft_at, d.created_by AS draft_by
     FROM comments c
+    LEFT JOIN drafts d ON d.target_type = 'comment' AND d.target_id = c.id
     LEFT JOIN media m ON m.id = c.media_id
     LEFT JOIN dm_kits k ON k.id = m.dm_kit_id
     WHERE ${where.join(' AND ')}

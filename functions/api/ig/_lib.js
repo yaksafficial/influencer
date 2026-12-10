@@ -432,3 +432,19 @@ export async function fillMissingMedia(env, limit = 5) {
   `).bind(now() - 86400000, limit).all();
   for (const r of rows.results) await fillMediaInfo(env, account, r.id);
 }
+
+const NAME_OK = new Set(['약사', '어머', '아버', '선생', '고객', '남편', '부모', '할머', '할아버', '언니', '형', '누나', '오빠', '사장', '원장', '아드', '따', '여러분']);
+
+// 고객 글 비식별: @아이디·전화·이메일·구매 인증 번호·'○○님' 호칭 이름 제거 (상담 기록 내려받기, AI 초안 맥락)
+export function scrub(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[이메일]')
+    .replace(/@[\w.]+/g, '')
+    .replace(/(01[016789])[-.\s]?\d{3,4}[-.\s]?\d{4}/g, '[전화]')
+    .replace(/(구매\s*완료|구매\s*인증|구매)\s*[:#]?\s*\d{3,6}/g, '$1')
+    .replace(/\b\d{4}\s*(구매\s*완료)/g, '$1')
+    .replace(/([가-힣]{2,3})님/g, (m, name) => (NAME_OK.has(name) || NAME_OK.has(name.slice(0, -1)) ? m : '고객님'))
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}

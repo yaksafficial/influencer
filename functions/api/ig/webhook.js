@@ -1,6 +1,7 @@
 // Meta 웹훅 수신 엔드포인트 (공개 경로)
 // GET  : 구독 검증 (hub.mode / hub.verify_token / hub.challenge)
 // POST : comments / messages 이벤트 수신 → D1 저장. X-Hub-Signature-256 로 서명 검증.
+import { autoDraftComment } from './_draft.js';
 import { verifyHubSignature, getAccount, setSetting, toMs, now, fetchProfile, fillMediaInfo, autoAssignKit } from './_lib.js';
 
 export async function onRequestGet(context) {
@@ -86,6 +87,8 @@ async function handlePayload(context, payload) {
         }
         if (!isMine) context.waitUntil(autoAssignKit(db, mid, v.text || ''));
       }
+      // 질문처럼 보이는 새 고객 댓글은 답변 초안을 미리 써 둔다 (발송은 사람이)
+      if (!isMine) context.waitUntil(autoDraftComment(env, String(v.id), v.text || ''));
       // 내 계정이 단 답글이면 원 댓글을 처리 완료로
       if (isMine && v.parent_id) {
         await db.prepare(`

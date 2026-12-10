@@ -22,7 +22,9 @@ export async function onRequest(context) {
   // 맥미니 에이전트는 세션 대신 GONGGU_RELAY_SECRET 으로 인증 (각 파일에서 checkAgentAuth 로 검사)
   //  - POST /api/ig/gonggu : 공구 데이터 중계
   //  - GET  /api/ig/cases  : 비식별 상담 기록 내려받기 (옵시디언 지식베이스·학습 루프)
-  if ((pathname === '/api/ig/gonggu' && context.request.method === 'POST') || pathname === '/api/ig/cases') {
+  //  - POST /api/ig/knowledge : 답변 스타일 가이드·판단 기준 업로드 (AI 초안용)
+  const agentPost = context.request.method === 'POST' && (pathname === '/api/ig/gonggu' || pathname === '/api/ig/knowledge');
+  if (agentPost || pathname === '/api/ig/cases') {
     return context.next();
   }
 

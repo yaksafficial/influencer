@@ -126,6 +126,11 @@
     .msg a { color: var(--blue); }
     .composer { border-top: 0.5px solid var(--border); padding-top: 10px; }
     .composer textarea { min-height: 60px; }
+    .draftbox { margin-top: 8px; padding: 9px 11px; border: 0.5px dashed var(--purple); background: var(--purple-bg); border-radius: var(--radius-md); font-size: 13px; }
+    .draftbox .dtext { white-space: pre-wrap; margin: 4px 0 6px; color: var(--text-primary); }
+    .draftbox .dhead { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); }
+    .draftbox .dwarn { color: var(--amber-dark); font-size: 12px; margin-bottom: 6px; }
+    .composer .draftbox { margin: 0 0 8px; max-height: 220px; overflow: auto; }
     .window-pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; }
     .window-pill.open { background: var(--teal-bg); color: var(--teal-dark); }
     .window-pill.closed { background: var(--red-bg); color: var(--red); }
@@ -622,6 +627,7 @@
           <div class="text">${linkify(c.text)}</div>
           ${!state.mediaId && c.media_id ? `<div class="postref">게시물: ${c.media_caption != null ? esc((c.media_caption || '(캡션 없음)').slice(0, 60)) : (c.media_synced_at ? '<span title="삭제된 게시물이거나 다른 계정과 함께 올린 게시물일 수 있습니다. 하루 뒤 다시 시도합니다.">원글 정보를 가져오지 못함</span>' : '<span title="인스타에서 원글 정보를 가져오는 중입니다. 잠시 후 자동으로 표시됩니다.">원글 정보 불러오는 중…</span>')}${c.media_permalink ? ` · <a href="${esc(c.media_permalink)}" target="_blank" rel="noopener">열기</a>` : ''}</div>` : ''}
           ${c.my_last_reply ? `<div class="myreply">↳ 내 답글: ${esc(c.my_last_reply)}</div>` : ''}
+          ${c.draft_status || c.status !== 'done' ? `<div class="draftbox-wrap">${draftHtml(c.draft_status ? { draft: c.draft, kind: c.draft_kind, basis: c.draft_basis, need_check: c.draft_need_check, check_reason: c.draft_check_reason, status: c.draft_status, error: c.draft_error, created_at: c.draft_at, created_by: c.draft_by } : null, 'comment')}</div>` : ''}
           <div class="actions">
             <button class="sm" data-act="reply">답글</button>
             <button class="sm" data-act="send" ${canSend ? '' : 'disabled'}>자료 DM</button>
@@ -638,6 +644,21 @@
         const act = e.target.dataset && e.target.dataset.act; if (!act) return;
         const box = el.querySelector('.replybox');
         if (act === 'reply') box.classList.toggle('hidden');
+        if (act === 'draft-make' || act === 'draft-redo') {
+          const wrap = el.querySelector('.draftbox-wrap');
+          wrap.innerHTML = draftHtml({ status: 'loading' }, 'comment');
+          try {
+            const d = await api('draft', { method: 'POST', body: { type: 'comment', id } });
+            Object.assign(c, { draft: d.draft.draft, draft_kind: d.draft.kind, draft_basis: d.draft.basis, draft_need_check: d.draft.need_check, draft_check_reason: d.draft.check_reason, draft_status: d.draft.status, draft_error: null, draft_at: d.draft.created_at, draft_by: d.draft.created_by });
+            wrap.innerHTML = draftHtml(d.draft, 'comment');
+          } catch (err) { wrap.innerHTML = draftHtml({ status: 'error', error: err.message }, 'comment'); }
+        }
+        if (act === 'draft-use' && c.draft) {
+          box.classList.remove('hidden');
+          box.querySelector('textarea').value = c.draft;
+          box.querySelector('textarea').focus();
+          api('draft', { method: 'PATCH', body: { type: 'comment', id } }).catch(() => {});
+        }
         if (act === 'reply-cancel') box.classList.add('hidden');
         if (act === 'reply-send') {
           const text = box.querySelector('textarea').value.trim(); if (!text) return;
@@ -747,6 +768,7 @@
         </div>
         <div class="msgs" id="t-msgs">${d.messages.map((m) => `<div class="msg ${m.direction}">${linkify(m.text || '')}${m.attachments ? `<div class="muted">📎 ${esc(attSummary(m.attachments))}</div>` : ''}<span class="t">${fmt(m.timestamp)}${m.sent_by ? ' · ' + esc(m.sent_by) : ''}</span></div>`).join('') || '<p class="muted">메시지가 없습니다.</p>'}</div>
         <div class="composer">
+          <div id="t-draft"></div>
           <div class="row" style="margin-bottom:6px"><select id="t-kit" class="kit-select" style="width:auto"><option value="">자료 끼워넣기…</option>${state.kits.map((k) => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select><input id="t-note" placeholder="내부 메모 (상대에게 안 보임)" value="${esc(c.note || '')}" style="flex:1" /></div>
           <div class="row" style="align-items:stretch;flex-wrap:nowrap;gap:8px">
             <textarea id="t-text" style="flex:1" placeholder="${w > 0 ? '메시지 입력… (Enter 전송 · Shift+Enter 줄바꿈)' : '24시간 윈도우가 닫혀 전송이 실패할 수 있습니다.'}">${esc(keep)}</textarea>
@@ -776,7 +798,59 @@
       $('#t-assign').addEventListener('change', async (e) => { await api('conversations', { method: 'PATCH', body: { participant_id: pid, assigned_to: e.target.value } }); loadConvs(); });
       $('#t-note').addEventListener('change', async (e) => { await api('conversations', { method: 'PATCH', body: { participant_id: pid, note: e.target.value } }); toast('메모 저장'); });
       const item = state.convs.find((x) => x.participant_id === pid); if (item) item.unread = 0; renderConvs();
+      setupDmDraft(pid, d.messages);
     } catch (e) { toast(e.message, 4000); }
+  }
+
+  // ── AI 답변 초안 (자동 발송 없음: [넣기] → 확인 → 전송) ──
+  function draftHtml(d, mode) {
+    const btn = (act, label, primary) => `<button class="sm${primary ? ' primary' : ''}" data-act="${act}">${label}</button>`;
+    if (!d) return `<div class="row" style="margin-top:6px">${btn('draft-make', '✨ AI 초안 쓰기')}</div>`;
+    if (d.status === 'loading') return '<div class="draftbox"><span class="muted">✨ 과거 답변·지식 문서·공구 일정을 살펴보고 초안을 쓰는 중… (10초 안팎)</span></div>';
+    if (d.status === 'error') return `<div class="draftbox"><div class="dwarn">초안을 쓰지 못했습니다: ${esc(d.error || '')}</div>${btn('draft-redo', '다시 시도')}</div>`;
+    let basis = []; try { basis = JSON.parse(d.basis || '[]'); } catch (_) {}
+    const useLabel = mode === 'dm' ? '입력창에 넣기' : '답글 칸에 넣기';
+    return `<div class="draftbox">
+      <div class="dhead"><b style="color:var(--purple)">✨ AI 초안</b>${d.kind ? `<span class="badge purple">${esc(d.kind)}</span>` : ''}${basis.length ? basis.map((b) => `<span class="badge gray">${esc(b)}</span>`).join('') : '<span class="badge amber">근거 없음</span>'}<span>${d.created_by === 'auto' ? '자동' : esc(d.created_by || '')} · ${rel(d.created_at)}</span></div>
+      ${d.need_check ? `<div class="dwarn">⚠️ 약사 확인 필요${d.check_reason ? ': ' + esc(d.check_reason) : ''}</div>` : ''}
+      <div class="dtext">${esc(d.draft || '')}</div>
+      <div class="row">${btn('draft-use', useLabel, true)}${btn('draft-redo', '다시 쓰기')}</div>
+    </div>`;
+  }
+  const dmDraftAsked = new Set();
+  async function setupDmDraft(pid, msgs) {
+    const box = $('#t-draft'); if (!box) return;
+    const lastOut = msgs.map((m) => m.direction).lastIndexOf('out');
+    const pending = msgs.slice(lastOut + 1).filter((m) => m.direction === 'in' && m.text);
+    const lastIn = pending.length ? pending[pending.length - 1].id : null;
+    let cur = null;
+    const paint = (d) => {
+      if (state.conv !== pid || !$('#t-draft')) return;
+      cur = d;
+      $('#t-draft').innerHTML = d || lastIn ? draftHtml(d, 'dm') : '';
+    };
+    const make = async () => {
+      paint({ status: 'loading' });
+      try { const r = await api('draft', { method: 'POST', body: { type: 'dm', id: pid } }); paint(r.draft); }
+      catch (err) { paint({ status: 'error', error: err.message }); }
+    };
+    box.onclick = async (e) => {
+      const act = e.target.dataset && e.target.dataset.act; if (!act) return;
+      if (act === 'draft-make' || act === 'draft-redo') make();
+      if (act === 'draft-use' && cur && cur.draft) {
+        $('#t-text').value = cur.draft; $('#t-text').focus();
+        api('draft', { method: 'PATCH', body: { type: 'dm', id: pid } }).catch(() => {});
+      }
+    };
+    try {
+      const r = await api(`draft?type=dm&id=${encodeURIComponent(pid)}`);
+      const d = r.draft;
+      const fresh = d && d.source_id === lastIn && d.status === 'ready';
+      if (fresh) return paint(d);
+      // 답장할 고객 메시지가 있고 그 메시지 기준 초안이 없으면 한 번만 자동으로 쓴다
+      if (lastIn && !dmDraftAsked.has(lastIn)) { dmDraftAsked.add(lastIn); return make(); }
+      paint(lastIn ? (d && d.source_id === lastIn ? d : null) : null);
+    } catch (_) { paint(null); }
   }
   function attSummary(json) { try { const a = JSON.parse(json); return a.map((x) => x.type || (x.image_data ? 'image' : x.video_data ? 'video' : x.file_url ? 'file' : '첨부')).join(', '); } catch (_) { return '첨부'; } }
   $('#d-status').addEventListener('change', () => loadConvs());
@@ -856,7 +930,7 @@
   async function loadLog() {
     try {
       const d = await api('log?limit=200');
-      const names = { login: '로그인', login_sso: '근무앱 자동 로그인', connect_instagram: 'Instagram 연결', disconnect_instagram: 'Instagram 연결 해제', sync_media: '게시물 동기화', sync_comments: '댓글 동기화', sync_conversations: 'DM 동기화', comment_reply: '댓글 답글', comment_done: '댓글 완료', comment_reopen: '댓글 미처리', comment_hide: '댓글 숨김', private_reply: '자료 DM 발송', dm_send: 'DM 전송', conversation_update: '대화 상태 변경', kit_create: '자료 생성', kit_update: '자료 수정', kit_delete: '자료 삭제', staff_upsert: '직원 등록', staff_enable: '직원 활성화', staff_disable: '직원 비활성화', set_media_kit: '게시물 자료 지정', kit_auto_assign: '자료 자동 연결' };
+      const names = { login: '로그인', login_sso: '근무앱 자동 로그인', connect_instagram: 'Instagram 연결', disconnect_instagram: 'Instagram 연결 해제', sync_media: '게시물 동기화', sync_comments: '댓글 동기화', sync_conversations: 'DM 동기화', comment_reply: '댓글 답글', comment_done: '댓글 완료', comment_reopen: '댓글 미처리', comment_hide: '댓글 숨김', private_reply: '자료 DM 발송', dm_send: 'DM 전송', conversation_update: '대화 상태 변경', kit_create: '자료 생성', kit_update: '자료 수정', kit_delete: '자료 삭제', staff_upsert: '직원 등록', staff_enable: '직원 활성화', staff_disable: '직원 비활성화', set_media_kit: '게시물 자료 지정', kit_auto_assign: '자료 자동 연결', draft_create: 'AI 초안 작성' };
       $('#log-list').innerHTML = d.log.length ? `<table><tr><th>시각</th><th>누가</th><th>무엇을</th><th>내용</th></tr>${d.log.map((l) => `<tr><td class="muted">${fmt(l.created_at)}</td><td>${esc(l.staff_name || '')}</td><td>${esc(names[l.action] || l.action)}</td><td class="muted">${esc(l.target_id || '')} ${esc(l.detail || '')}</td></tr>`).join('')}</table>` : '<p class="muted">기록이 없습니다.</p>';
     } catch (e) { toast(e.message); }
   }

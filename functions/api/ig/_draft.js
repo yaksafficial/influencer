@@ -1,0 +1,326 @@
+// AI 답변 초안 엔진 (댓글·DM 공용)
+//
+// 답변 근거 우선순위 (약사 지시)
+//   ① 약사님이 과거에 실제로 한 답변 방향 (D1 댓글 답글·DM 답장)
+//   ② 쌓아 둔 기본 지식 (kb_chunks = 노션 2층 지식문서, kb_docs = 판단 기준)
+//   ③ 근거가 없으면 지어내지 않고 "확인 후 답변" + 약사 확인 표시
+// 공구 질문은 gonggu_plans(친한스토어 스냅샷)로 답한다. 옵션선택 단계 가격은 말하지 않는다.
+// 말투는 kb_docs 'style'(옵시디언 '01 답변 스타일 가이드')을 따른다.
+// 초안은 저장만 한다. 고객에게 보내는 것은 항상 사람이 [넣기] → 확인 → 전송.
+import { now, scrub, getSetting, setSetting } from './_lib.js';
+
+const API_URL = 'https://api.anthropic.com/v1/messages';
+const DEFAULT_MODEL = 'claude-opus-5-5';
+const AUTO_DAILY_CAP = 80; // 웹훅 자동 초안 하루 상한 (비용 보호)
+
+// ── 검색어 추출 ──────────────────────────────────────────
+const STOP = new Set(('약사님 약사 안녕하세요 안녕 감사합니다 감사해요 혹시 그리고 그런데 근데 그럼 이거 저거 그거 이건 저는 제가 저희 '
+  + '먹어도 먹으면 먹고 먹는 먹을 복용 복용해도 되나요 될까요 괜찮을까요 괜찮나요 궁금합니다 궁금해요 질문 문의 있나요 있을까요 '
+  + '어떻게 어떤 언제 얼마나 같이 함께 요즘 지금 계속 정도 너무 많이 조금 정말 진짜 그냥 아니면 있어서 해서 하는데 '
+  + '먹나 되나 하나 할까 입니다 있습니다 합니다 같아요 싶어요 싶은데 좋을까요 좋은지 좋은가요').split(/\s+/));
+const SUFFIX = /(이랑|에서|으로|에게|한테|까지|부터|이나|이요|인가요|인데|은요|는요|이에요|예요|이|가|은|는|을|를|에|도|랑|와|과|로|의|요)$/;
+
+export function extractTerms(text) {
+  const out = [];
+  for (let w of String(text || '').toLowerCase().split(/[^0-9a-z가-힣]+/)) {
+    if (w.length < 2) continue;
+    if (STOP.has(w)) continue;
+    const s = w.replace(SUFFIX, '');
+    if (s.length >= 2 && !STOP.has(s)) w = s;
+    if (!out.includes(w)) out.push(w);
+  }
+  return out.sort((a, b) => b.length - a.length).slice(0, 8);
+}
+
+const GONGGU_HINT = /공구|공동구매|오픈|마감|언제|끝났|끝나|진행|예정|재진행|다음|가격|얼마|구성|할인|구매|주문|링크/;
+export function looksLikeQuestion(text) {
+  const t = String(text || '').trim();
+  if (t.length < 6) return false;
+  return /\?|？|나요|까요|가요|되요|돼요|될까|할까|인가|언제|어떻게|얼마|어디|있나|있을까|가능|괜찮|먹어도|해도|문의|궁금|추천|차이|같이|함께|부탁/.test(t);
+}
+
+// ── 근거 수집 ────────────────────────────────────────────
+function likeAny(col, terms) {
+  return terms.map(() => `${col} LIKE ?`).join(' OR ');
+}
+const scoreText = (text, terms) => terms.reduce((n, t) => n + (String(text || '').toLowerCase().includes(t) ? 1 : 0), 0);
+
+async function pastCases(db, terms, exclude) {
+  if (!terms.length) return [];
+  const binds = terms.map((t) => `%${t}%`);
+  const cr = await db.prepare(`
+    SELECT q.id AS qid, q.text AS q, r.text AS a, r.timestamp AS at, m.caption AS post
+    FROM comments q
+    JOIN comments r ON r.parent_id = q.id AND r.is_mine = 1
+    LEFT JOIN media m ON m.id = q.media_id
+    WHERE q.is_mine = 0 AND (${likeAny('q.text', terms)})
+    ORDER BY r.timestamp DESC LIMIT 80
+  `).bind(...binds).all();
+  const out = [];
+  for (const r of cr.results) {
+    if (r.qid === exclude.commentId) continue;
+    out.push({ ch: '댓글', q: r.q, a: r.a, at: r.at, post: r.post, score: scoreText(r.q, terms) });
+  }
+  const dr = await db.prepare(`
+    SELECT id, participant_id, text, timestamp FROM messages
+    WHERE direction = 'in' AND (${likeAny('text', terms)})
+    ORDER BY timestamp DESC LIMIT 60
+  `).bind(...binds).all();
+  const dmHits = dr.results
+    .filter((m) => m.participant_id !== exclude.participantId)
+    .map((m) => ({ ...m, score: scoreText(m.text, terms) }))
+    .sort((a, b) => b.score - a.score || b.timestamp - a.timestamp)
+    .slice(0, 8);
+  for (const h of dmHits) {
+    const next = await db.prepare(`
+      SELECT direction, text FROM messages WHERE participant_id = ? AND timestamp > ? ORDER BY timestamp ASC LIMIT 6
+    `).bind(h.participant_id, h.timestamp).all();
+    const ans = [];
+    for (const m of next.results) {
+      if (m.direction === 'out') { if (m.text) ans.push(m.text); } else if (ans.length) break;
+    }
+    if (ans.length) out.push({ ch: 'DM', q: h.text, a: ans.join('\n'), at: h.timestamp, score: h.score });
+  }
+  return out
+    .filter((c) => c.score > 0 && c.a && c.a.length >= 8)
+    .sort((a, b) => b.score - a.score || b.at - a.at)
+    .slice(0, 8);
+}
+
+const GENERIC = new Set(['ydy', '퓨어', '파이토', '액티브', '제품', '비교', '선택', '가이드', '올', '함유', '100', '에스엘비']);
+async function knowledge(db, text, terms) {
+  const t = String(text || '').toLowerCase().replace(/\s+/g, '');
+  const prods = (await db.prepare('SELECT product, MAX(aliases) AS aliases FROM kb_chunks GROUP BY product').all()).results;
+  const matched = [];
+  for (const p of prods) {
+    const names = [
+      ...String(p.aliases || '').split(','),
+      ...String(p.product || '').replace(/[()·]/g, ' ').split(/\s+/),
+      String(p.product || ''),
+    ].map((s) => s.toLowerCase().replace(/\s+/g, '')).filter((s) => s.length >= 2 && !GENERIC.has(s));
+    if (names.some((n) => t.includes(n))) matched.push(p.product);
+  }
+  let rows = [];
+  if (matched.length) {
+    const marks = matched.slice(0, 6).map(() => '?').join(',');
+    rows = (await db.prepare(`SELECT product, section, text FROM kb_chunks WHERE product IN (${marks})`).bind(...matched.slice(0, 6)).all()).results;
+  } else if (terms.length) {
+    rows = (await db.prepare(`SELECT product, section, text FROM kb_chunks WHERE ${likeAny('text', terms)} LIMIT 60`).bind(...terms.map((x) => `%${x}%`)).all()).results;
+  }
+  rows = rows.map((r) => ({ ...r, score: scoreText(r.section + ' ' + r.text, terms) + (matched.includes(r.product) ? 1 : 0) }))
+    .sort((a, b) => b.score - a.score);
+  const picked = [];
+  let size = 0;
+  for (const r of rows) {
+    if (picked.length >= 7 || size > 9000) break;
+    if (!matched.length && r.score < 2) continue;
+    const body = r.text.length > 2200 ? r.text.slice(0, 2200) + '…' : r.text;
+    picked.push({ product: r.product, section: r.section, text: body });
+    size += body.length;
+  }
+  return { matched, chunks: picked };
+}
+
+function kstToday() {
+  return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+}
+
+async function gongguContext(db) {
+  const since = new Date(Date.now() + 9 * 3600e3 - 120 * 86400e3).toISOString().slice(0, 10);
+  const rows = (await db.prepare(`
+    SELECT title, brand, stage, start_at, end_at, products, options FROM gonggu_plans
+    WHERE stage != '진행종료' OR end_at >= ?
+    ORDER BY start_at ASC
+  `).bind(since).all()).results;
+  const d = (s) => (s ? s.slice(0, 10) : '?');
+  return rows.map((r) => {
+    let line = `- [${r.stage}] ${r.title}${r.brand ? ` (${r.brand})` : ''} · ${d(r.start_at)} ~ ${d(r.end_at)}`;
+    let prods = [];
+    try { prods = JSON.parse(r.products || '[]').map((p) => p.name).filter(Boolean); } catch (_) {}
+    if (prods.length) line += `\n  제품: ${prods.slice(0, 8).join(', ')}`;
+    if (r.stage !== '옵션선택' && r.stage !== '진행종료') {
+      let opts = [];
+      try { opts = JSON.parse(r.options || '[]'); } catch (_) {}
+      if (opts.length) {
+        line += '\n  옵션: ' + opts.slice(0, 8).map((o) => `${o.name}${o.price ? ` ${Number(o.price).toLocaleString('ko-KR')}원` : ''}${o.discount_rate ? `(${o.discount_rate}%↓)` : ''}${o.gift ? ` +${o.gift}` : ''}`).join(' / ');
+      }
+    }
+    return line;
+  }).join('\n');
+}
+
+// ── 프롬프트 ─────────────────────────────────────────────
+const BASE_RULES = `당신은 인스타그램 계정 '약사피셜'(명훈약사)의 고객 응대 초안 작성자입니다.
+댓글이나 DM으로 들어온 질문에 대해, 약사가 확인한 뒤 그대로 보낼 수 있는 답변 초안을 씁니다. 초안은 자동으로 발송되지 않으며 약사 또는 직원약사가 확인합니다.
+
+[근거 우선순위]
+1. '약사님의 과거 답변'이 질문과 같은 주제를 다루면 그 답변의 방향·판단·권장량을 그대로 따릅니다. 이것이 1순위입니다.
+2. 과거 답변이 없거나 부족하면 '판단 기준'과 '제품 지식 문서'를 따릅니다.
+3. 둘 다 없으면 지어내지 마세요. 확인 후 안내드리겠다는 짧은 답을 쓰고 need_check=true, check_reason에 무엇을 확인해야 하는지 씁니다.
+- 과거 답변과 지식 문서가 서로 다르면 과거 답변을 따르되 need_check=true로 하고 check_reason에 차이를 적습니다.
+- 제공된 자료에 없는 용량·수치·연구 결과·제품 정보를 만들어 내지 마세요.
+
+[공구 질문]
+- 공구 일정 목록(친한스토어 기준)만 근거로 답합니다. 오늘 날짜와 비교해 진행중/예정/종료를 판단하세요.
+- 진행중: 마감일 안내. 진행예정·일정확정: 오픈일 안내(옵션·가격이 있으면 안내 가능).
+- 옵션선택 단계: 날짜는 안내해도 되지만 구성·가격은 아직 확정 전이니 "구성과 가격은 오픈 때 안내드릴게요" 식으로만 말합니다.
+- 진행종료이고 다음 일정이 목록에 없으면 이번 공구는 마감되었고 다음 일정은 정해지면 피드/스토리로 안내드린다고 합니다. 재진행 날짜를 추측하지 마세요.
+- 목록에서 해당 제품을 찾지 못하면 need_check=true.
+
+[안전]
+- 처방약 복용, 임신·수유, 소아, 간·신장 질환, 수술 전후, 심한 증상은 판단 기준에 따라 주의 문구와 진료·주치의 상담 권고를 넣습니다. 이런 경우 need_check=true.
+- 진단하지 않습니다. 약 변경·중단을 지시하지 않습니다.
+
+[형식]
+- 말투·길이·이모지·호칭은 '답변 스타일 가이드'를 따릅니다. 댓글은 한 문단 위주로 짧게, DM은 필요하면 줄바꿈과 번호 목록을 씁니다.
+- 고객 아이디(@…)나 이름을 넣지 마세요. 링크를 지어내지 마세요.
+- 질문이 아니라 감사·칭찬·이모지뿐이면 짧은 감사 인사 초안을 씁니다. 자료(정리본) 요청이면 kind='자료요청'으로 하고 "DM으로 보내드렸어요" 같은 짧은 답을 씁니다.
+- basis에는 실제로 근거로 쓴 것만 넣습니다.`;
+
+const SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['kind', 'draft', 'basis', 'need_check', 'check_reason'],
+  properties: {
+    kind: { type: 'string', enum: ['공구', '상담', '자료요청', '인사', '기타'] },
+    draft: { type: 'string', description: '고객에게 보낼 답변 초안 (한국어)' },
+    basis: { type: 'array', items: { type: 'string', enum: ['과거답변', '지식문서', '판단기준', '공구데이터'] } },
+    need_check: { type: 'boolean', description: '약사가 내용을 꼭 확인해야 하면 true' },
+    check_reason: { type: 'string', description: '확인이 필요한 이유 (없으면 빈 문자열)' },
+  },
+};
+
+async function kbDocs(db) {
+  const rows = (await db.prepare("SELECT key, title, body FROM kb_docs WHERE key IN ('style','criteria') ORDER BY key DESC").all()).results;
+  if (!rows.length) return '(답변 스타일 가이드·판단 기준 문서가 아직 업로드되지 않았습니다. 과거 답변의 말투를 따르세요.)';
+  return rows.map((r) => `<<${r.key === 'style' ? '답변 스타일 가이드' : '판단 기준'}>>\n${r.body}`).join('\n\n');
+}
+
+function fmtDate(ms) {
+  return new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
+}
+
+function buildUser({ channel, question, thread, post, cases, kb, gonggu }) {
+  const parts = [`오늘 날짜(KST): ${kstToday()}`, `채널: ${channel}`];
+  if (post) parts.push(`게시물 캡션(앞부분):\n${post}`);
+  parts.push(`## 공구 일정 (친한스토어, 최근 120일 종료분 포함)\n${gonggu || '(없음)'}`);
+  parts.push(`## 약사님의 과거 답변 (관련도순, 1순위 근거)\n${cases.length ? cases.map((c, i) => `[${i + 1}] (${c.ch}, ${fmtDate(c.at)})\n고객: ${scrub(c.q).slice(0, 500)}\n약사: ${scrub(c.a).slice(0, 900)}`).join('\n\n') : '(관련 과거 답변 없음)'}`);
+  parts.push(`## 제품 지식 문서 (2순위 근거)\n${kb.chunks.length ? kb.chunks.map((c) => `### ${c.product} — ${c.section}\n${c.text}`).join('\n\n') : '(관련 문서 없음)'}`);
+  if (thread) parts.push(`## 이 DM 대화의 최근 흐름\n${thread}`);
+  parts.push(`## 답변할 고객 ${channel === '댓글' ? '댓글' : '메시지'}\n${question}`);
+  return parts.join('\n\n');
+}
+
+async function callClaude(env, system, user) {
+  const model = env.DRAFT_MODEL || DEFAULT_MODEL;
+  const res = await fetch(API_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': env.ANTHROPIC_API_KEY,
+      'anthropic-version': '2026-10-21',
+      'anthropic-beta': 'server-side-fallback-2026-07-01',
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 6000,
+      fallbacks: 'default',
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
+      system,
+      messages: [{ role: 'user', content: user }],
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Claude API ${res.status}: ${(data.error && data.error.message) || 'unknown'}`);
+  if (data.stop_reason === 'refusal') throw new Error('모델이 이 질문의 초안 작성을 거절했습니다. 직접 답변해 주세요.');
+  if (data.stop_reason === 'max_tokens') throw new Error('초안이 너무 길어 중단되었습니다. 다시 쓰기를 눌러 주세요.');
+  const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const out = JSON.parse(text);
+  return { out, model: data.model || model, usage: data.usage };
+}
+
+// ── 대상별 질문 구성 ─────────────────────────────────────
+async function commentTarget(db, id) {
+  const c = await db.prepare(`
+    SELECT c.id, c.text, c.parent_id, c.is_mine, m.caption FROM comments c LEFT JOIN media m ON m.id = c.media_id WHERE c.id = ?
+  `).bind(id).first();
+  if (!c) throw new Error('댓글을 찾을 수 없습니다.');
+  let question = scrub(c.text);
+  if (c.parent_id) {
+    const p = await db.prepare('SELECT text FROM comments WHERE id = ?').bind(c.parent_id).first();
+    if (p) question = `(원 댓글: ${scrub(p.text)})\n${question}`;
+  }
+  return { channel: '댓글', sourceId: c.id, question, raw: c.text, post: c.caption ? scrub(c.caption).slice(0, 400) : '', exclude: { commentId: c.id } };
+}
+
+async function dmTarget(db, pid) {
+  const msgs = (await db.prepare(`
+    SELECT id, direction, text, timestamp FROM messages WHERE participant_id = ? ORDER BY timestamp DESC LIMIT 14
+  `).bind(pid).all()).results.reverse();
+  if (!msgs.length) throw new Error('메시지가 없습니다.');
+  const lastOut = msgs.map((m) => m.direction).lastIndexOf('out');
+  const pending = msgs.slice(lastOut + 1).filter((m) => m.direction === 'in' && m.text);
+  if (!pending.length) throw new Error('답장이 필요한 고객 메시지가 없습니다 (마지막 메시지가 우리 답장).');
+  const thread = msgs.slice(0, lastOut + 1).slice(-8)
+    .map((m) => `${m.direction === 'in' ? '고객' : '약사'}: ${scrub(m.text || '(첨부)').slice(0, 400)}`).join('\n');
+  const raw = pending.map((m) => m.text).join('\n');
+  return { channel: 'DM', sourceId: pending[pending.length - 1].id, question: scrub(raw), raw, thread, exclude: { participantId: pid } };
+}
+
+// ── 공개 함수 ────────────────────────────────────────────
+export async function getDraft(db, type, id) {
+  return db.prepare('SELECT * FROM drafts WHERE target_type = ? AND target_id = ?').bind(type, String(id)).first();
+}
+
+export async function generateDraft(env, type, id, by) {
+  const db = env.DB;
+  if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY 가 설정되지 않았습니다.');
+  const t = type === 'dm' ? await dmTarget(db, String(id)) : await commentTarget(db, String(id));
+  const terms = extractTerms(t.raw);
+  const [cases, kb, gonggu, docs] = await Promise.all([
+    pastCases(db, terms, t.exclude),
+    knowledge(db, t.raw, terms),
+    gongguContext(db),
+    kbDocs(db),
+  ]);
+  const system = [
+    { type: 'text', text: BASE_RULES },
+    { type: 'text', text: docs, cache_control: { type: 'ephemeral' } },
+  ];
+  const user = buildUser({ ...t, cases, kb, gonggu });
+  const ts = now();
+  try {
+    const { out, model } = await callClaude(env, system, user);
+    await db.prepare(`
+      INSERT INTO drafts (target_type, target_id, source_id, question, draft, kind, basis, need_check, check_reason, model, status, error, created_by, created_at, used_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?, NULL)
+      ON CONFLICT(target_type, target_id) DO UPDATE SET
+        source_id = excluded.source_id, question = excluded.question, draft = excluded.draft, kind = excluded.kind,
+        basis = excluded.basis, need_check = excluded.need_check, check_reason = excluded.check_reason, model = excluded.model,
+        status = 'ready', error = NULL, created_by = excluded.created_by, created_at = excluded.created_at, used_at = NULL
+    `).bind(type, String(id), t.sourceId, t.question.slice(0, 2000), out.draft, out.kind, JSON.stringify(out.basis || []),
+      out.need_check ? 1 : 0, out.check_reason || '', model, by, ts).run();
+  } catch (e) {
+    await db.prepare(`
+      INSERT INTO drafts (target_type, target_id, source_id, question, status, error, created_by, created_at)
+      VALUES (?, ?, ?, ?, 'error', ?, ?, ?)
+      ON CONFLICT(target_type, target_id) DO UPDATE SET source_id = excluded.source_id, status = 'error', error = excluded.error, created_at = excluded.created_at
+    `).bind(type, String(id), t.sourceId, t.question.slice(0, 2000), String(e.message).slice(0, 300), by, ts).run();
+    throw e;
+  }
+  const d = await getDraft(db, type, id);
+  return { ...d, refs: { cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
+}
+
+// 웹훅에서 부르는 자동 초안: 질문처럼 보이는 고객 댓글만, 하루 상한 안에서. 실패는 조용히 기록만.
+export async function autoDraftComment(env, commentId, text) {
+  try {
+    if (!env.ANTHROPIC_API_KEY || !looksLikeQuestion(text)) return;
+    if (await getDraft(env.DB, 'comment', commentId)) return; // 같은 웹훅이 두 번 와도 한 번만
+    const key = `draft_auto_${kstToday()}`;
+    const n = Number(await getSetting(env.DB, key)) || 0;
+    if (n >= AUTO_DAILY_CAP) return;
+    await setSetting(env.DB, key, n + 1);
+    await generateDraft(env, 'comment', commentId, 'auto');
+  } catch (_) { /* drafts.status='error' 로 남음 */ }
+}

@@ -7,22 +7,7 @@
 //     dms: 고객 메시지 묶음 + 우리 답장 묶음 (답장 시각 >= since)
 //   개인정보 정리: @아이디, 전화번호, 이메일, 구매 인증 번호, '○○님' 호칭 이름을 지워서 보낸다.
 //   (사용자 아이디·참여자 ID·프로필은 보내지 않음. 대화 구분용으로 해시만)
-import { json, error, toHex, checkAgentAuth } from './_lib.js';
-
-const NAME_OK = new Set(['약사', '어머', '아버', '선생', '고객', '남편', '부모', '할머', '할아버', '언니', '형', '누나', '오빠', '사장', '원장', '아드', '따', '여러분']);
-
-function scrub(text) {
-  if (!text) return '';
-  return String(text)
-    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[이메일]')
-    .replace(/@[\w.]+/g, '')
-    .replace(/(01[016789])[-.\s]?\d{3,4}[-.\s]?\d{4}/g, '[전화]')
-    .replace(/(구매\s*완료|구매\s*인증|구매)\s*[:#]?\s*\d{3,6}/g, '$1')
-    .replace(/\b\d{4}\s*(구매\s*완료)/g, '$1')
-    .replace(/([가-힣]{2,3})님/g, (m, name) => (NAME_OK.has(name) || NAME_OK.has(name.slice(0, -1)) ? m : '고객님'))
-    .replace(/[ \t]+/g, ' ')
-    .trim();
-}
+import { json, error, toHex, checkAgentAuth, scrub } from './_lib.js';
 
 async function hashId(id) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('case:' + id));

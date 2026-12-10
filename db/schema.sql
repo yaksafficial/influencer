@@ -154,3 +154,43 @@ CREATE TABLE IF NOT EXISTS gonggu_plans (
   synced_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_gonggu_start ON gonggu_plans (start_at);
+
+-- ── AI 답변 초안 ──────────────────────────────────────────
+-- 상담 지식 문서 (맥미니 옵시디언 보관함 → 매일 업로드: 답변 스타일 가이드, 판단 기준)
+CREATE TABLE IF NOT EXISTS kb_docs (
+  key         TEXT PRIMARY KEY,       -- style | criteria
+  title       TEXT,
+  body        TEXT NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+-- 제품 지식 조각 (약사피셜 RAG 앱 src/chunks.js = 노션 2층 지식문서에서 생성)
+CREATE TABLE IF NOT EXISTS kb_chunks (
+  chunk_id  TEXT PRIMARY KEY,
+  product   TEXT,
+  aliases   TEXT,                     -- 쉼표 구분
+  section   TEXT,
+  text      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_product ON kb_chunks (product);
+
+-- 댓글·DM 답변 초안 (자동 발송 없음: 사람이 확인 후 전송)
+-- target_type: comment(댓글 id) | dm(participant_id). source_id: 초안을 만든 기준 글(댓글 id / 마지막 고객 메시지 id)
+CREATE TABLE IF NOT EXISTS drafts (
+  target_type  TEXT NOT NULL,
+  target_id    TEXT NOT NULL,
+  source_id    TEXT,
+  question     TEXT,
+  draft        TEXT,
+  kind         TEXT,                  -- 공구 | 상담 | 자료요청 | 인사 | 기타
+  basis        TEXT,                  -- JSON ["과거답변","지식문서","공구데이터"]
+  need_check   INTEGER DEFAULT 0,
+  check_reason TEXT,
+  model        TEXT,
+  status       TEXT DEFAULT 'ready',  -- ready | error
+  error        TEXT,
+  created_by   TEXT,                  -- auto | 직원 이름
+  created_at   INTEGER NOT NULL,
+  used_at      INTEGER,               -- [넣기]를 누른 시각
+  PRIMARY KEY (target_type, target_id)
+);
