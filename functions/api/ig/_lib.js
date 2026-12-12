@@ -299,9 +299,21 @@ export async function fetchProfile(env, account, participantId) {
     `).bind(p.username || p.name || null, p.profile_pic || null,
       typeof p.is_user_follow_business === 'boolean' ? (p.is_user_follow_business ? 1 : 0) : null,
       participantId).run();
+    if (p.username) await mergeImportedDm(env.DB, participantId, p.username);
   } catch (_) {
     // 프로필 조회 실패는 무시 (상대가 계정을 비공개로 했거나 권한 문제)
   }
+}
+
+// 내보내기 파일로 넣어 둔 과거 DM('dyi:<아이디>')을 진짜 대화로 합친다. 인스타 API 로 받은 구간과 겹치는 과거분은 지운다.
+export async function mergeImportedDm(db, participantId, username) {
+  const tmp = `dyi:${username}`;
+  const r = await db.prepare('UPDATE messages SET participant_id = ? WHERE participant_id = ?').bind(participantId, tmp).run();
+  if (!r.meta || !r.meta.changes) return;
+  await db.prepare(`
+    DELETE FROM messages WHERE participant_id = ?1 AND id LIKE 'dyi_%'
+      AND timestamp >= (SELECT MIN(timestamp) FROM messages WHERE participant_id = ?1 AND id NOT LIKE 'dyi_%')
+  `).bind(participantId).run();
 }
 
 // 붙여넣은 토큰으로 연결 정보 파악: 호스트, Instagram 계정 ID, 사용자명, 만료

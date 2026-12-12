@@ -814,7 +814,7 @@
       <div class="dhead"><b style="color:var(--purple)">✨ AI 초안</b>${d.kind ? `<span class="badge purple">${esc(d.kind)}</span>` : ''}${basis.length ? basis.map((b) => `<span class="badge gray">${esc(b)}</span>`).join('') : '<span class="badge amber">근거 없음</span>'}<span>${d.created_by === 'auto' ? '자동' : esc(d.created_by || '')} · ${rel(d.created_at)}</span></div>
       ${d.need_check ? `<div class="dwarn">⚠️ 약사 확인 필요${d.check_reason ? ': ' + esc(d.check_reason) : ''}</div>` : ''}
       <div class="dtext">${esc(d.draft || '')}</div>
-      <div class="row">${btn('draft-use', useLabel, true)}${btn('draft-redo', '다시 쓰기')}</div>
+      <div class="row">${/^\[약사님 직접 답변\]/.test(d.draft || '') ? '' : btn('draft-use', useLabel, true)}${btn('draft-redo', '다시 쓰기')}</div>
     </div>`;
   }
   const dmDraftAsked = new Set();
@@ -910,7 +910,7 @@
           </div>`;
         }
         return `<div class="sr">
-          <div class="sr-head"><span class="badge purple">DM</span><b>@${esc(r.username || r.participant_id)}</b><span>${fmt(r.at)}</span>${r.answered ? '' : '<span class="badge amber">답변 없음</span>'}<span style="margin-left:auto"></span><button class="sm" data-open="${esc(r.participant_id)}">대화 열기</button></div>
+          <div class="sr-head"><span class="badge purple">DM</span><b>@${esc(r.username || r.participant_id)}</b><span>${fmt(r.at)}</span>${r.answered ? '' : '<span class="badge amber">답변 없음</span>'}<span style="margin-left:auto"></span>${r.archived ? '<span class="badge gray">과거 기록</span>' : `<button class="sm" data-open="${esc(r.participant_id)}">대화 열기</button>`}</div>
           ${r.messages.map((m) => `<div class="bub ${m.direction}"><div class="who"><span>${m.direction === 'out' ? '우리' + (m.sent_by ? ' · ' + esc(m.sent_by) : '') : '고객'} · ${fmt(m.timestamp)}</span>${m.direction === 'out' && m.text ? `<button class="sm" data-copy="${keep(m.text)}">복사</button>` : ''}</div>${hl(m.text || (m.attachments ? '(첨부)' : ''), q)}</div>`).join('')}
         </div>`;
       });

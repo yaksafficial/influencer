@@ -106,7 +106,8 @@ async function searchDms(db, terms) {
         type: 'dm',
         at: Math.max(...slice.map((m) => m.timestamp)),
         participant_id: pid,
-        username: conv ? conv.participant_username : null,
+        username: conv ? conv.participant_username : (pid.startsWith('dyi:') ? pid.slice(4) : null),
+        archived: !conv && pid.startsWith('dyi:'), // 내보내기 파일로 넣은 과거 기록 (인박스 대화 없음)
         messages: slice,
         match_ids: slice.filter((m) => ids.includes(m.id)).map((m) => m.id),
         answered: slice.some((m) => m.direction === 'out'),

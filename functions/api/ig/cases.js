@@ -70,6 +70,7 @@ export async function onRequestGet(context) {
     const rows = await db.prepare(`
       SELECT participant_id AS p, direction AS d, text AS t, timestamp AS ts, sent_by AS by
       FROM messages WHERE participant_id IN (${chunk.map(() => '?').join(',')}) AND text IS NOT NULL AND text <> ''
+        AND id NOT LIKE 'dyi_%' -- 내보내기로 넣은 과거 DM 은 맥미니가 원본에서 직접 사례로 만든다
       ORDER BY participant_id, timestamp
     `).bind(...chunk).all();
     let cur = null;

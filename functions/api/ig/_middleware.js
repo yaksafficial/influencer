@@ -24,7 +24,8 @@ export async function onRequest(context) {
   //  - GET  /api/ig/cases  : 비식별 상담 기록 내려받기 (옵시디언 지식베이스·학습 루프)
   //  - POST /api/ig/knowledge : 답변 스타일 가이드·판단 기준·정답 카드·지식 조각 업로드 (AI 초안용)
   //  - POST /api/ig/cards/propose : 상담 사례 → 정답 카드 제안 (저장 없음)
-  const AGENT_POST = ['/api/ig/gonggu', '/api/ig/knowledge', '/api/ig/cards/propose'];
+  //  - POST /api/ig/dm-import : 인스타 '내 정보 다운로드' DM 과거 기록 넣기
+  const AGENT_POST = ['/api/ig/gonggu', '/api/ig/knowledge', '/api/ig/cards/propose', '/api/ig/dm-import'];
   const agentPost = context.request.method === 'POST' && AGENT_POST.includes(pathname);
   if (agentPost || pathname === '/api/ig/cases') {
     return context.next();
