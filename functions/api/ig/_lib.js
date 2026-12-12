@@ -416,8 +416,38 @@ export async function fillMediaInfo(env, account, mediaId) {
     `).bind(m.caption || '', m.media_type || null, m.media_url || null, m.thumbnail_url || null, m.permalink || null,
       toMs(m.timestamp), m.comments_count || 0, m.like_count || 0, now(), String(mediaId)).run();
     return true;
-  } catch (_) {
+  } catch (e) {
+    // 광고(홍보하기)로 집행한 캐러셀은 웹훅이 '하위 이미지' ID 를 보내는데, 하위 이미지는 캡션을 주지 않는다.
+    // → 그 게시물에 달린 댓글 하나로 진짜 게시물(광고 캐러셀) ID 를 찾아, 그 정보를 이 행에 채운다.
+    if (/carousel children/i.test(String(e && e.message))) {
+      if (await fillFromParentMedia(env, account, mediaId)) return true;
+    }
     await db.prepare('UPDATE media SET synced_at = ? WHERE id = ?').bind(now(), String(mediaId)).run();
+    return false;
+  }
+}
+
+async function fillFromParentMedia(env, account, childId) {
+  const db = env.DB;
+  try {
+    const c = await db.prepare('SELECT id FROM comments WHERE media_id = ? ORDER BY timestamp DESC LIMIT 1').bind(String(childId)).first();
+    if (!c) return false;
+    const cm = await igFetch(env, account, `/${c.id}`, { params: { fields: 'media{id}' } });
+    const parentId = cm.media && cm.media.id;
+    if (!parentId || String(parentId) === String(childId)) return false;
+    const m = await igFetch(env, account, `/${parentId}`, {
+      params: { fields: 'id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,comments_count,like_count' },
+    });
+    const kids = await igFetch(env, account, `/${childId}`, { params: { fields: 'media_url' } }).catch(() => ({}));
+    await db.prepare(`
+      UPDATE media SET caption = ?, media_type = ?, media_url = ?, thumbnail_url = ?, permalink = ?, timestamp = ?,
+        comments_count = ?, like_count = ?, synced_at = ?
+      WHERE id = ?
+    `).bind(m.caption || '', m.media_product_type === 'AD' ? 'AD' : m.media_type || null, kids.media_url || m.media_url || null,
+      m.thumbnail_url || kids.media_url || null, m.permalink || null, toMs(m.timestamp), m.comments_count || 0, m.like_count || 0,
+      now(), String(childId)).run();
+    return true;
+  } catch (_) {
     return false;
   }
 }
