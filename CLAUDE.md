@@ -122,6 +122,8 @@ influencer/
   - kb_chunks: 약사피셜 RAG 앱(yaksafficial-rag) `src/chunks.js`(노션 2층 지식문서). rag 저장소에 `src/chunks.js` 가 push 되면(상담 지식화 후 자동) GitHub Actions `cs-kb-sync.yml` → `scripts/push_cs_kb.mjs` 가 `POST /api/ig/knowledge`(Bearer `KB_SYNC_SECRET`, 지식 조각만 가능)로 100개씩 나눠 전체 동기화(바뀐 것만 쓰고 없어진 조각 삭제). rag 저장소 시크릿 `KB_SYNC_SECRET` 필요(값 사본: 맥미니 `~/.config/yaksa/kb_sync_secret.txt`)
   - 정답 카드(kb_cards): 주제별로 약사 답변 방향을 묶은 것. 옵시디언 `상담지식/카드/<주제>.md`. 맥미니 `cards.py`(cases_sync 끝, 매일 23:40)가 ① 체크된 승인 반영(맨 위 '- [x] 약사 확인 완료' = 확정, '## 수정 제안'의 '이 제안 적용/버리기') ② 새 질문형 상담을 `POST /api/ig/cards/propose`(Bearer `GONGGU_RELAY_SECRET`, 저장 없음)로 보내 새 카드/수정 제안 ③ 전체 카드를 knowledge 로 업로드(`cards_full`). 처리한 사례 id 는 `~/.config/yaksa/cards_state.json`. 2026-12-12 첫 생성: 질문형 492건 → 53장(모두 검토대기). '## 근거 사례'·'## 수정 제안'은 서버에 안 올라감
   - 비용: drafts.in_tokens/out_tokens/cache_read 에 기록. 실측(2026-12-12) 초안 1건 약 $0.03~0.08 (45~110원)
+  - 공구 문의: 날짜·가격은 gonggu_plans 만 근거(과거 답변·카드의 날짜 사용 금지). 묻는 제품의 진행중·예정·일정확정·옵션선택 일정이 없으면 초안 대신 '[약사님 직접 답변] …' 메모 + need_check (화면에서 [넣기] 버튼 숨김)
+  - 인스타 '내 정보 다운로드' DM: 맥미니 `dyi_inbox.py` 가 `POST /api/ig/dm-import`(Bearer `GONGGU_RELAY_SECRET`)로 D1 messages 에 넣음(id `dyi_…`, source 'import', 하루 12,000건 — D1 쓰기 한도, cases_sync 끝에서 이어서). 인박스에 있는 대화는 API 로 받은 구간 이전만 붙이고, 없는 대화는 participant_id `dyi:<아이디>`(DM 목록에 안 나옴, 검색·초안 근거만). 그 고객이 다시 DM 하면 `fetchProfile` → `mergeImportedDm` 으로 합침. 원본은 맥미니 `~/yaksa-agent/인스타_내보내기/`(공개 저장소 금지). 사례화는 `dyi_import.py`(kind 'DM과거')
   - drafts.used_at: [넣기]를 누른 시각 → 학습 루프에서 초안과 실제 보낸 답 비교용
 
 ### dashboard.html (공구 매출 대시보드)
