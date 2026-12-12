@@ -39,7 +39,15 @@ async function sendOne(env, db, account, comment, kit, customText, who) {
       });
       mode = 'text';
     } catch (e) {
-      lastErr = e;
+      // 고객이 댓글을 지우면 인스타는 '요청한 사용자를 찾을 수 없습니다'로 거절한다 (삭제 웹훅은 오지 않음).
+      // 댓글이 정말 없어졌으면 삭제로 표시해 다음부터 발송 대상에서 빠지게 한다.
+      if (await markIfDeleted(env, db, account, comment)) {
+        const again = await db.prepare(`
+          SELECT 1 FROM comments WHERE from_user_id = ? AND media_id = ? AND id != ? AND private_reply_sent_at IS NOT NULL LIMIT 1
+        `).bind(comment.from_user_id, comment.media_id, comment.id).first();
+        return { id: comment.id, ok: false, deleted: true,
+          reason: `고객이 이 댓글을 삭제했습니다${again ? ' (같은 분의 다른 댓글로 이미 발송됨)' : ''}. 목록에서 뺐습니다.` };
+      }
       return { id: comment.id, ok: false, reason: e.message, payload: e.payload, attachment_error: lastErr && lastErr !== e ? lastErr.message : undefined };
     }
   }
@@ -70,6 +78,19 @@ async function sendOne(env, db, account, comment, kit, customText, who) {
 
   await logActivity(db, who, 'private_reply', 'comment', comment.id, `${kit ? kit.name : '직접 입력'} (${mode})${lastErr ? ' / 첨부 실패→텍스트' : ''}`);
   return { id: comment.id, ok: true, mode, message_id: result && result.message_id, attachment_fallback: !!lastErr };
+}
+
+async function markIfDeleted(env, db, account, comment) {
+  try {
+    await igFetch(env, account, `/${comment.id}`, { params: { fields: 'id' } });
+    return false; // 댓글은 그대로 있음 → 다른 이유의 실패
+  } catch (e) {
+    const p = (e.payload && e.payload.error) || {};
+    if (p.code !== 100 || p.error_subcode !== 33) return false;
+    await db.prepare("UPDATE comments SET deleted_at = ?, status = 'done', handled_by = COALESCE(handled_by, '고객이 삭제') WHERE id = ?")
+      .bind(now(), comment.id).run();
+    return true;
+  }
 }
 
 // POST /api/ig/comments/private-reply { comment_ids: [...], kit_id?, text? }

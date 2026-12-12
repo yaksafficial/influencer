@@ -94,7 +94,7 @@ export async function onRequestGet(context) {
     await logActivity(db, context.data.session.name, 'sync_comments', mediaId ? 'media' : null, mediaId, `${synced}건${partial ? ' (일부, 다시 누르면 이어서)' : ''}`);
   }
 
-  const where = ['c.is_mine = 0'];
+  const where = ['c.is_mine = 0', 'c.deleted_at IS NULL'];
   const binds = [];
   if (mediaId) { where.push('c.media_id = ?'); binds.push(mediaId); }
   if (status !== 'all') { where.push('c.status = ?'); binds.push(status); }
@@ -104,6 +104,8 @@ export async function onRequestGet(context) {
            m.media_type AS media_type, m.dm_kit_id AS media_kit_id, m.synced_at AS media_synced_at, k.name AS media_kit_name,
            (SELECT COUNT(*) FROM comments r WHERE r.parent_id = c.id AND r.is_mine = 1) AS my_reply_count,
            (SELECT text FROM comments r WHERE r.parent_id = c.id AND r.is_mine = 1 ORDER BY timestamp DESC LIMIT 1) AS my_last_reply,
+           (SELECT 1 FROM comments o WHERE o.from_user_id = c.from_user_id AND o.media_id = c.media_id AND o.id != c.id
+              AND o.private_reply_sent_at IS NOT NULL LIMIT 1) AS author_sent,
            d.draft AS draft, d.kind AS draft_kind, d.basis AS draft_basis, d.need_check AS draft_need_check,
            d.check_reason AS draft_check_reason, d.status AS draft_status, d.error AS draft_error, d.created_at AS draft_at, d.created_by AS draft_by
     FROM comments c

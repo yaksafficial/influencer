@@ -48,8 +48,10 @@ CREATE TABLE IF NOT EXISTS comments (
   private_reply_by       TEXT,
   private_reply_mode     TEXT,                -- text | attachment
   source                 TEXT,                -- webhook | sync
-  created_at             INTEGER NOT NULL
+  created_at             INTEGER NOT NULL,
+  deleted_at             INTEGER              -- 고객이 지운 댓글 (발송 실패로 확인된 시각)
 );
+-- 기존 DB: ALTER TABLE comments ADD COLUMN deleted_at INTEGER;  (2026-12-12 적용)
 CREATE INDEX IF NOT EXISTS idx_comments_media ON comments (media_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_status ON comments (status, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments (parent_id);
