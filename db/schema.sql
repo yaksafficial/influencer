@@ -212,3 +212,27 @@ CREATE TABLE IF NOT EXISTS kb_cards (
 );
 -- 초안 토큰 사용량 (비용 확인용). 기존 DB: ALTER TABLE drafts ADD COLUMN ... (2026-12-12 적용)
 --   in_tokens INTEGER, out_tokens INTEGER, cache_read INTEGER
+
+-- 상담 사례 (질문→답변 쌍, 비식별). 맥미니 cases.jsonl → /api/ig/knowledge. AI 초안이 DM 과거 답변을 여기서 찾는다
+-- (원본 messages 는 내보내기 기록까지 수만 건이라 초안마다 훑으면 D1 읽기 한도에 걸림)
+CREATE TABLE IF NOT EXISTS kb_cases (
+  id   TEXT PRIMARY KEY,
+  ch   TEXT NOT NULL,          -- 댓글 | DM | DM과거
+  q    TEXT NOT NULL,
+  a    TEXT NOT NULL,
+  at   INTEGER NOT NULL
+);
+
+-- 고객 메모 (DM 상대별 건강 이력 요약, AI 정리). 이름·연락처는 저장하지 않음
+CREATE TABLE IF NOT EXISTS customer_profiles (
+  participant_id  TEXT PRIMARY KEY,
+  profile         TEXT,                -- JSON
+  covered_until   INTEGER,             -- 요약에 반영한 마지막 메시지 시각
+  msg_count       INTEGER,
+  model           TEXT,
+  in_tokens       INTEGER,
+  out_tokens      INTEGER,
+  status          TEXT,                -- ready | error
+  error           TEXT,
+  updated_at      INTEGER NOT NULL
+);

@@ -137,7 +137,10 @@ export async function onRequestGet(context) {
   if (participantId) {
     const conv = await db.prepare('SELECT * FROM conversations WHERE participant_id = ?').bind(participantId).first();
     if (!conv) return error('대화를 찾을 수 없습니다.', 404);
-    const msgs = await db.prepare('SELECT * FROM messages WHERE participant_id = ? ORDER BY timestamp ASC LIMIT 300').bind(participantId).all();
+    // 최근 300개 (내보내기로 넣은 과거 기록이 합쳐져도 최신 메시지가 잘리지 않게)
+    const msgs = await db.prepare(`
+      SELECT * FROM (SELECT * FROM messages WHERE participant_id = ? ORDER BY timestamp DESC LIMIT 300) ORDER BY timestamp ASC
+    `).bind(participantId).all();
     await db.prepare('UPDATE conversations SET unread = 0 WHERE participant_id = ?').bind(participantId).run();
     if (!conv.participant_username) {
       const account = await getAccount(db);

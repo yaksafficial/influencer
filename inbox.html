@@ -131,6 +131,13 @@
     .draftbox .dhead { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); }
     .draftbox .dwarn { color: var(--amber-dark); font-size: 12px; margin-bottom: 6px; }
     .composer .draftbox { margin: 0 0 8px; max-height: 220px; overflow: auto; }
+    .msg.auto { opacity: .6; font-size: 12px; }
+    .memo { margin: -2px 0 10px; padding: 9px 11px; border: 0.5px solid var(--border); background: var(--bg-secondary); border-radius: var(--radius-md); font-size: 12.5px; max-height: 210px; overflow: auto; }
+    .memo .mrow { display: flex; gap: 6px; align-items: baseline; margin: 3px 0; flex-wrap: wrap; }
+    .memo .mlab { min-width: 64px; color: var(--text-secondary); font-weight: 600; }
+    .memo .chip { display: inline-block; padding: 1px 7px; border-radius: 10px; background: var(--bg-tertiary); }
+    .memo .chip i { font-style: normal; color: var(--text-secondary); font-size: 11px; margin-left: 3px; }
+    .memo .mfoot { display: flex; gap: 6px; align-items: center; color: var(--text-secondary); font-size: 11.5px; margin-top: 6px; }
     .window-pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; }
     .window-pill.open { background: var(--teal-bg); color: var(--teal-dark); }
     .window-pill.closed { background: var(--red-bg); color: var(--red); }
@@ -258,7 +265,6 @@
             <option value="follower">보기: 팔로워</option><option value="nonfollower">보기: 비팔로워</option><option value="mine">보기: 내 담당</option>
           </select>
           <button id="d-sync">동기화</button>
-          <button id="d-older" title="인박스에 아직 없는 오래된 대화 20개를 더 가져옵니다">이전 대화 더 불러오기</button>
         </div>
         <div class="split">
           <div class="pane left" id="conv-list"></div>
@@ -761,12 +767,14 @@
         <div class="thead"><b>@${esc(c.participant_username || c.participant_id)}</b>
           <span class="window-pill ${w > 0 ? 'open' : 'closed'}">${w > 0 ? `답장 가능 · ${hm(w)} 남음` : '답장 불가 · 상대가 먼저 메시지를 보내야 합니다'}</span>
           ${c.is_follower === 1 ? '<span class="badge blue">팔로워</span>' : c.is_follower === 0 ? '<span class="badge gray">비팔로워</span>' : ''}
+          <button class="sm" id="t-memo-toggle" title="이 고객의 건강 이력 요약 (AI 정리, 이름·연락처 제외)">🗂 고객메모</button>
           <span style="margin-left:auto"></span>
           <select id="t-assign" style="width:auto" class="sm"><option value="">담당 없음</option>${[state.me.name, ...(state.status && state.status.counts ? [] : [])].map((n) => `<option ${c.assigned_to === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}${c.assigned_to && c.assigned_to !== state.me.name ? `<option selected>${esc(c.assigned_to)}</option>` : ''}</select>
           <button class="sm" id="t-unread" title="CS 목록에서 '안 읽음'으로 다시 표시합니다 (고객에게는 아무것도 보이지 않음)">안 읽음으로</button>
           <button class="sm" id="t-done">${c.status === 'done' ? '진행중으로' : '완료'}</button>
         </div>
-        <div class="msgs" id="t-msgs">${d.messages.map((m) => `<div class="msg ${m.direction}">${linkify(m.text || '')}${m.attachments ? `<div class="muted">📎 ${esc(attSummary(m.attachments))}</div>` : ''}<span class="t">${fmt(m.timestamp)}${m.sent_by ? ' · ' + esc(m.sent_by) : ''}</span></div>`).join('') || '<p class="muted">메시지가 없습니다.</p>'}</div>
+        <div class="memo" id="t-memo" ${localStorage.getItem('memo_hidden') === '1' ? 'style="display:none"' : ''}><span class="muted">고객메모 불러오는 중…</span></div>
+        <div class="msgs" id="t-msgs">${d.messages.map((m) => `<div class="msg ${m.direction}${m.source === 'import_auto' ? ' auto' : ''}">${m.source === 'import_auto' ? '<span class="muted">[자동 발송] </span>' : ''}${linkify(m.text || '')}${m.attachments ? `<div class="muted">📎 ${esc(attSummary(m.attachments))}</div>` : ''}<span class="t">${fmt(m.timestamp)}${m.sent_by ? ' · ' + esc(m.sent_by) : ''}</span></div>`).join('') || '<p class="muted">메시지가 없습니다.</p>'}</div>
         <div class="composer">
           <div id="t-draft"></div>
           <div class="row" style="margin-bottom:6px"><select id="t-kit" class="kit-select" style="width:auto"><option value="">자료 끼워넣기…</option>${state.kits.map((k) => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select><input id="t-note" placeholder="내부 메모 (상대에게 안 보임)" value="${esc(c.note || '')}" style="flex:1" /></div>
@@ -797,6 +805,8 @@
       $('#t-done').addEventListener('click', async () => { await api('conversations', { method: 'PATCH', body: { participant_id: pid, status: c.status === 'done' ? 'open' : 'done' } }); loadConvs(); openConv(pid, true); loadStatus(true); });
       $('#t-assign').addEventListener('change', async (e) => { await api('conversations', { method: 'PATCH', body: { participant_id: pid, assigned_to: e.target.value } }); loadConvs(); });
       $('#t-note').addEventListener('change', async (e) => { await api('conversations', { method: 'PATCH', body: { participant_id: pid, note: e.target.value } }); toast('메모 저장'); });
+      $('#t-memo-toggle').addEventListener('click', () => { const el = $('#t-memo'); const hide = el.style.display !== 'none'; el.style.display = hide ? 'none' : ''; localStorage.setItem('memo_hidden', hide ? '1' : '0'); });
+      setupMemo(pid);
       const item = state.convs.find((x) => x.participant_id === pid); if (item) item.unread = 0; renderConvs();
       setupDmDraft(pid, d.messages);
     } catch (e) { toast(e.message, 4000); }
@@ -816,6 +826,36 @@
       <div class="dtext">${esc(d.draft || '')}</div>
       <div class="row">${/^\[약사님 직접 답변\]/.test(d.draft || '') ? '' : btn('draft-use', useLabel, true)}${btn('draft-redo', '다시 쓰기')}</div>
     </div>`;
+  }
+  // ── 고객메모 (DM 상대별 건강 이력, AI 정리) ──
+  const memoShown = new Set();
+  const MEMO_ROWS = [['conditions', '기저 질환'], ['rx_drugs', '병원약'], ['supplements', '영양제'], ['symptoms', '불편 증상'], ['family', '가족'], ['cautions', '주의']];
+  function memoHtml(p, busy) {
+    const foot = (txt) => `<div class="mfoot">${txt}<span style="margin-left:auto"></span><button class="sm" data-memo="redo">${p ? '다시 정리' : '정리하기'}</button></div>`;
+    if (busy) return '<span class="muted">🗂 대화 기록을 읽고 고객메모를 정리하는 중… (10~20초)</span>';
+    if (!p) return foot('<span>🗂 아직 정리된 고객메모가 없습니다.</span>');
+    if (p.status === 'error' && !p.profile) return foot(`<span style="color:var(--amber-dark)">정리 실패: ${esc(p.error || '')}</span>`);
+    const pr = p.profile || {};
+    const chip = (x) => `<span class="chip">${x.who ? `<b>${esc(x.who)}</b> ` : ''}${esc(x.text)}${x.when ? `<i>${esc(x.when)}</i>` : ''}</span>`;
+    const rows = MEMO_ROWS.filter(([k]) => (pr[k] || []).length).map(([k, label]) => `<div class="mrow"><span class="mlab">${label}</span>${pr[k].map(chip).join(' ')}</div>`).join('');
+    return `${pr.summary ? `<div style="margin-bottom:4px">📝 ${esc(pr.summary)}</div>` : ''}${rows || '<span class="muted">대화에 건강 관련 이력이 없습니다.</span>'}
+      ${foot(`<span>🗂 고객메모 · AI 정리 ${rel(p.updated_at)} · 이름·연락처는 저장하지 않음</span>`)}`;
+  }
+  async function setupMemo(pid) {
+    const box = () => (state.conv === pid ? $('#t-memo') : null);
+    const paint = (p, busy) => { const el = box(); if (!el) return; el.innerHTML = memoHtml(p, busy); const b = el.querySelector('[data-memo]'); if (b) b.addEventListener('click', () => run(true)); };
+    const run = async (force) => {
+      paint(null, true);
+      try { const r = await api('profile', { method: 'POST', body: { participant_id: pid, force } }); paint(r.profile); }
+      catch (e) { paint({ status: 'error', error: e.message }); }
+    };
+    try {
+      const r = await api(`profile?participant_id=${encodeURIComponent(pid)}`);
+      paint(r.profile);
+      // 새 메시지가 있으면 자동으로 다시 정리 (같은 상태로는 한 번만, 서버 하루 상한 있음)
+      const key = `${pid}:${r.msg_count}`;
+      if (r.stale && r.msg_count > 0 && !memoShown.has(key)) { memoShown.add(key); run(false); }
+    } catch (e) { paint(null); }
   }
   const dmDraftAsked = new Set();
   async function setupDmDraft(pid, msgs) {
@@ -856,18 +896,6 @@
   $('#d-status').addEventListener('change', () => loadConvs());
   $('#d-filter').addEventListener('change', () => loadConvs());
   $('#d-sync').addEventListener('click', () => loadConvs(true));
-  $('#d-older').addEventListener('click', async () => {
-    const b = $('#d-older'); b.disabled = true; b.textContent = '불러오는 중…';
-    try {
-      const q = new URLSearchParams({ sync: '1', older: '1', status: 'all', filter: '' });
-      const d = await api(`conversations?${q}`);
-      const r = d.sync || {};
-      toast(r.rate_limited ? '인스타 API 호출 한도 초과 — 약 1시간 뒤 다시 시도하세요.' : r.no_more && !r.conversations ? '더 불러올 이전 대화가 없습니다.' : `이전 대화 ${r.conversations ?? 0}건, 메시지 ${r.messages ?? 0}건을 불러왔습니다.`, 6000);
-      $('#d-status').value = 'all'; loadConvs();
-    } catch (e) { toast(e.message, 5000); }
-    finally { b.disabled = false; b.textContent = '이전 대화 더 불러오기'; }
-  });
-
   // ── 과거 응대 검색 ──
   state.srScope = 'all';
   function hl(text, q) {
@@ -930,7 +958,7 @@
   async function loadLog() {
     try {
       const d = await api('log?limit=200');
-      const names = { login: '로그인', login_sso: '근무앱 자동 로그인', connect_instagram: 'Instagram 연결', disconnect_instagram: 'Instagram 연결 해제', sync_media: '게시물 동기화', sync_comments: '댓글 동기화', sync_conversations: 'DM 동기화', comment_reply: '댓글 답글', comment_done: '댓글 완료', comment_reopen: '댓글 미처리', comment_hide: '댓글 숨김', private_reply: '자료 DM 발송', dm_send: 'DM 전송', conversation_update: '대화 상태 변경', kit_create: '자료 생성', kit_update: '자료 수정', kit_delete: '자료 삭제', staff_upsert: '직원 등록', staff_enable: '직원 활성화', staff_disable: '직원 비활성화', set_media_kit: '게시물 자료 지정', kit_auto_assign: '자료 자동 연결', draft_create: 'AI 초안 작성' };
+      const names = { login: '로그인', login_sso: '근무앱 자동 로그인', connect_instagram: 'Instagram 연결', disconnect_instagram: 'Instagram 연결 해제', sync_media: '게시물 동기화', sync_comments: '댓글 동기화', sync_conversations: 'DM 동기화', comment_reply: '댓글 답글', comment_done: '댓글 완료', comment_reopen: '댓글 미처리', comment_hide: '댓글 숨김', private_reply: '자료 DM 발송', dm_send: 'DM 전송', conversation_update: '대화 상태 변경', kit_create: '자료 생성', kit_update: '자료 수정', kit_delete: '자료 삭제', staff_upsert: '직원 등록', staff_enable: '직원 활성화', staff_disable: '직원 비활성화', set_media_kit: '게시물 자료 지정', kit_auto_assign: '자료 자동 연결', draft_create: 'AI 초안 작성', profile_refresh: '고객메모 다시 정리' };
       $('#log-list').innerHTML = d.log.length ? `<table><tr><th>시각</th><th>누가</th><th>무엇을</th><th>내용</th></tr>${d.log.map((l) => `<tr><td class="muted">${fmt(l.created_at)}</td><td>${esc(l.staff_name || '')}</td><td>${esc(names[l.action] || l.action)}</td><td class="muted">${esc(l.target_id || '')} ${esc(l.detail || '')}</td></tr>`).join('')}</table>` : '<p class="muted">기록이 없습니다.</p>';
     } catch (e) { toast(e.message); }
   }

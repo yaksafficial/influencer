@@ -8,6 +8,7 @@
 // 말투는 kb_docs 'style'(옵시디언 '01 답변 스타일 가이드')을 따른다.
 // 초안은 저장만 한다. 고객에게 보내는 것은 항상 사람이 [넣기] → 확인 → 전송.
 import { now, scrub, getSetting, setSetting } from './_lib.js';
+import { getProfile, profileText } from './profile.js';
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -70,26 +71,13 @@ async function pastCases(db, terms, exclude) {
     const a = (replies.get(r.root) || []).find((x) => x.timestamp >= r.qts);
     if (a) out.push({ ch: '댓글', q: r.q, a: a.text, at: a.timestamp, post: r.post, score: scoreText(r.q, terms) });
   }
+  // DM 은 원본 메시지(수만 건) 대신 맥미니가 매일 올리는 '질문→답변 쌍'(kb_cases, 비식별·자동 발송 문구 제외)에서 찾는다
+  // — 초안마다 전체 DM 을 훑으면 D1 하루 읽기 한도에 걸린다
   const dr = await db.prepare(`
-    SELECT id, participant_id, text, timestamp FROM messages
-    WHERE direction = 'in' AND (${likeAny('text', terms)})
-    ORDER BY timestamp DESC LIMIT 60
+    SELECT q, a, at FROM kb_cases WHERE ch != '댓글' AND (${likeAny('q', terms)})
+    ORDER BY at DESC LIMIT 60
   `).bind(...binds).all();
-  const dmHits = dr.results
-    .filter((m) => m.participant_id !== exclude.participantId)
-    .map((m) => ({ ...m, score: scoreText(m.text, terms) }))
-    .sort((a, b) => b.score - a.score || b.timestamp - a.timestamp)
-    .slice(0, 8);
-  for (const h of dmHits) {
-    const next = await db.prepare(`
-      SELECT direction, text FROM messages WHERE participant_id = ? AND timestamp > ? ORDER BY timestamp ASC LIMIT 6
-    `).bind(h.participant_id, h.timestamp).all();
-    const ans = [];
-    for (const m of next.results) {
-      if (m.direction === 'out') { if (m.text) ans.push(m.text); } else if (ans.length) break;
-    }
-    if (ans.length) out.push({ ch: 'DM', q: h.text, a: ans.join('\n'), at: h.timestamp, score: h.score });
-  }
+  for (const h of dr.results) out.push({ ch: 'DM', q: h.q, a: h.a, at: h.at, score: scoreText(h.q, terms) });
   return out
     .filter((c) => c.score > 0 && c.a && c.a.length >= 8)
     .sort((a, b) => b.score - a.score || b.at - a.at)
@@ -248,13 +236,14 @@ function fmtDate(ms) {
   return new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
 }
 
-function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards }) {
+function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards, memo }) {
   const parts = [`오늘 날짜(KST): ${kstToday()}`, `채널: ${channel}`];
   if (post) parts.push(`게시물 캡션(앞부분):\n${post}`);
   parts.push(`## 공구 일정 (친한스토어${GONGGU_HINT.test(question) ? ', 최근 120일 종료분 포함' : ', 진행중·예정만'})\n${gonggu || '(없음)'}`);
   if (cards && cards.length) parts.push(`## 정답 카드 (주제별 답변 기준)\n${cards.map((c) => `### [${c.status === 'confirmed' ? '확정' : '검토대기'}] ${c.topic}\n${c.body}`).join('\n\n')}`);
   parts.push(`## 약사님의 과거 답변 (관련도순, 1순위 근거)\n${cases.length ? cases.map((c, i) => `[${i + 1}] (${c.ch}, ${fmtDate(c.at)})\n고객: ${scrub(c.q).slice(0, 500)}\n약사: ${scrub(c.a).slice(0, 900)}`).join('\n\n') : '(관련 과거 답변 없음)'}`);
   parts.push(`## 제품 지식 문서 (2순위 근거)\n${kb.chunks.length ? kb.chunks.map((c) => `### ${c.product} — ${c.section}\n${c.text}`).join('\n\n') : '(관련 문서 없음)'}`);
+  if (memo) parts.push(`## 이 고객의 상담 이력 (고객 메모 — 복용약·질환·주의사항을 답변에 반영하고, 상충하면 need_check)\n${memo}`);
   if (thread) parts.push(`## 이 ${channel === '댓글' ? '댓글 묶음' : 'DM 대화'}의 앞선 흐름 (이미 답한 내용은 반복하지 말고 새 질문에 답하세요)\n${thread}`);
   parts.push(`## 답변할 고객 ${channel === '댓글' ? '댓글' : '메시지'}\n${question}`);
   return parts.join('\n\n');
@@ -323,7 +312,8 @@ async function dmTarget(db, pid) {
   const thread = msgs.slice(0, lastOut + 1).slice(-8)
     .map((m) => `${m.direction === 'in' ? '고객' : '약사'}: ${scrub(m.text || '(첨부)').slice(0, 400)}`).join('\n');
   const raw = pending.map((m) => m.text).join('\n');
-  return { channel: 'DM', sourceId: pending[pending.length - 1].id, question: scrub(raw), raw, thread, exclude: { participantId: pid } };
+  const memo = profileText(await getProfile(db, pid));
+  return { channel: 'DM', memo, sourceId: pending[pending.length - 1].id, question: scrub(raw), raw, thread, exclude: { participantId: pid } };
 }
 
 // ── 공개 함수 ────────────────────────────────────────────

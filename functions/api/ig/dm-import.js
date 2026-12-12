@@ -1,6 +1,7 @@
 // 인스타 '내 정보 다운로드' DM 과거 기록 넣기 (맥미니 dyi_import.py 가 부름)
 // POST /api/ig/dm-import   헤더: Authorization: Bearer <GONGGU_RELAY_SECRET>
-//   { convs: [{ u: '아이디', m: [[id, ts, 'in'|'out', text], ...] }] }
+//   { convs: [{ u: '아이디', m: [[id, ts, 'in'|'out', text, auto(1=자동 발송 문구)], ...] }] }
+//   자동 발송 문구(정리본 안내 등)는 source='import_auto' — 기록으로 보이되 AI 가 약사 답변으로 쓰지 않게 구분
 // - 인박스에 이미 있는 대화(같은 아이디)는 그 대화에 붙인다. 단, 인스타 API 로 받은 가장 오래된 메시지보다
 //   앞선 것만 (겹치는 구간 중복 방지).
 // - 인박스에 없는 대화는 participant_id 'dyi:<아이디>' 로 메시지만 저장(DM 목록엔 안 나옴, 검색·AI 초안 근거로만).
@@ -39,17 +40,17 @@ export async function onRequestPost(context) {
     if (pidOf.has(u)) matched++;
     const cut = cutoff.get(pid);
     for (const m of c.m) {
-      const [id, ts, dir, text] = m;
+      const [id, ts, dir, text, auto] = m;
       if (!id || !ts || !text || (dir !== 'in' && dir !== 'out')) continue;
       if (cut && Number(ts) >= cut) continue;
-      rows.push({ id: String(id).slice(0, 80), p: pid, d: dir, t: String(text).slice(0, 4000), ts: Number(ts) });
+      rows.push({ id: String(id).slice(0, 80), p: pid, d: dir, t: String(text).slice(0, 4000), ts: Number(ts), s: auto ? 'import_auto' : 'import' });
     }
   }
   if (!rows.length) return json({ ok: true, inserted: 0, matched, received: convs.length });
   const r = await db.prepare(`
     INSERT OR IGNORE INTO messages (id, participant_id, direction, text, attachments, timestamp, sent_by, source, created_at)
     SELECT json_extract(value,'$.id'), json_extract(value,'$.p'), json_extract(value,'$.d'), json_extract(value,'$.t'),
-           NULL, json_extract(value,'$.ts'), NULL, 'import', ?2
+           NULL, json_extract(value,'$.ts'), NULL, json_extract(value,'$.s'), ?2
     FROM json_each(?1)
   `).bind(JSON.stringify(rows), now()).run();
   return json({ ok: true, inserted: (r.meta && r.meta.changes) || 0, sent: rows.length, matched, received: convs.length });

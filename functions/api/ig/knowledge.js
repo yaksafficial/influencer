@@ -6,7 +6,7 @@
 //                                                                          ← 노션 2층 지식문서(약사피셜 RAG chunks.js)
 // GET  /api/ig/knowledge   (로그인 세션) 문서·카드·지식 조각 현황
 //   (지식 조각만은 KB_SYNC_SECRET 으로도 받는다 — 약사피셜 RAG 저장소 GitHub Actions, chunks.js 가 바뀔 때)
-import { json, error, readJson, checkAgentAuth, checkKbSyncAuth, now, setSetting, getSetting } from './_lib.js';
+import { json, error, readJson, checkAgentAuth, checkKbSyncAuth, now, setSetting, getSetting, scrub } from './_lib.js';
 
 const KEYS = new Set(['style', 'criteria']);
 const MAX_BODY = 40000;
@@ -98,6 +98,34 @@ export async function onRequestPost(context) {
       }
     }
     out.chunks = chunks.length;
+  }
+
+  // 상담 사례(질문→답변 쌍, 비식별) — AI 초안이 DM 과거 답변을 찾는 곳. 맥미니 cases.jsonl 전체를 나눠 받는다.
+  if (Array.isArray(b.cases) && !chunksOnly) {
+    const cases = b.cases.filter((c) => c && c.id && c.q && c.a).map((c) => ({
+      id: String(c.id).slice(0, 40), ch: String(c.ch || 'DM').slice(0, 10), q: scrub(String(c.q)).slice(0, 1500), a: scrub(String(c.a)).slice(0, 2500), at: Number(c.at) || 0,
+    }));
+    out.cases_written = await upsertJson(db, `
+      INSERT INTO kb_cases (id, ch, q, a, at)
+      SELECT json_extract(value,'$.id'), json_extract(value,'$.ch'), json_extract(value,'$.q'), json_extract(value,'$.a'), json_extract(value,'$.at')
+      FROM json_each(?1) WHERE ?2 IS NOT NULL
+      ON CONFLICT(id) DO UPDATE SET ch = excluded.ch, q = excluded.q, a = excluded.a, at = excluded.at
+      WHERE kb_cases.q IS NOT excluded.q OR kb_cases.a IS NOT excluded.a OR kb_cases.ch IS NOT excluded.ch
+    `, cases);
+    if (b.cases_full) {
+      const run = String(b.cases_run || '');
+      const seenKey = `cases_seen_${run}`;
+      const prev = run ? JSON.parse((await getSetting(db, seenKey)) || '[]') : [];
+      const seen = prev.concat(cases.map((c) => c.id));
+      if (!run || Number(b.cases_part) >= Number(b.cases_total)) {
+        const r = await db.prepare('DELETE FROM kb_cases WHERE id NOT IN (SELECT value FROM json_each(?))').bind(JSON.stringify(seen)).run();
+        out.cases_deleted = (r.meta && r.meta.changes) || 0;
+        if (run) await db.prepare('DELETE FROM settings WHERE key = ?').bind(seenKey).run();
+      } else {
+        await setSetting(db, seenKey, JSON.stringify(seen));
+      }
+    }
+    out.cases = cases.length;
   }
   return json(out);
 }
