@@ -142,13 +142,32 @@ function kstToday() {
   return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 }
 
-async function gongguContext(db) {
+// ── 정답 카드 (주제별로 약사 답변 방향을 묶은 것. 옵시디언 '카드/' → kb_cards) ──
+// 확정 카드 = 약사가 검토한 최신 기준(최우선), 검토대기 = 과거 답변 요약(과거 답변과 같은 무게)
+async function cardsFor(db, text, terms) {
+  const rows = (await db.prepare('SELECT key, topic, keywords, body, status FROM kb_cards').all()).results;
+  if (!rows.length) return [];
+  const t = String(text || '').toLowerCase().replace(/\s+/g, '');
+  const scored = rows.map((c) => {
+    const kws = String(c.keywords || '').split(',').map((k) => k.trim().toLowerCase().replace(/\s+/g, '')).filter((k) => k.length >= 2);
+    let score = 0;
+    for (const k of kws) if (t.includes(k)) score += 2;
+    score += scoreText(c.topic, terms);
+    return { ...c, score };
+  }).filter((c) => c.score >= 2);
+  scored.sort((a, b) => (b.score - a.score) || ((b.status === 'confirmed') - (a.status === 'confirmed')));
+  return scored.slice(0, 3).sort((a, b) => (b.status === 'confirmed') - (a.status === 'confirmed'))
+    .map((c) => ({ topic: c.topic, status: c.status, body: c.body.length > 3500 ? c.body.slice(0, 3500) + '…' : c.body }));
+}
+
+// 종료된 공구는 공구 관련 질문일 때만 넣는다 (토큰 절약)
+async function gongguContext(db, withEnded = true) {
   const since = new Date(Date.now() + 9 * 3600e3 - 120 * 86400e3).toISOString().slice(0, 10);
   const rows = (await db.prepare(`
     SELECT title, brand, stage, start_at, end_at, products, options FROM gonggu_plans
     WHERE stage != '진행종료' OR end_at >= ?
     ORDER BY start_at ASC
-  `).bind(since).all()).results;
+  `).bind(withEnded ? since : '9999').all()).results;
   const d = (s) => (s ? s.slice(0, 10) : '?');
   return rows.map((r) => {
     let line = `- [${r.stage}] ${r.title}${r.brand ? ` (${r.brand})` : ''} · ${d(r.start_at)} ~ ${d(r.end_at)}`;
@@ -171,6 +190,7 @@ const BASE_RULES = `당신은 인스타그램 계정 '약사피셜'(명훈약사
 댓글이나 DM으로 들어온 질문에 대해, 약사가 확인한 뒤 그대로 보낼 수 있는 답변 초안을 씁니다. 초안은 자동으로 발송되지 않으며 약사 또는 직원약사가 확인합니다.
 
 [근거 우선순위]
+0. '정답 카드' 중 [확정] 카드는 약사가 검토한 최신 답변 기준입니다. 질문 주제에 맞으면 무엇보다 먼저 그 판단 방향·수치·주의를 따릅니다. [검토대기] 카드는 과거 답변을 요약한 것이라 1번과 같은 무게로 씁니다.
 1. '약사님의 과거 답변'이 질문과 같은 주제를 다루면 그 답변의 방향·판단·권장량을 그대로 따릅니다. 이것이 1순위입니다.
 2. 과거 답변이 없거나 부족하면 '판단 기준'과 '제품 지식 문서'를 따릅니다.
 3. 둘 다 없으면 지어내지 마세요. 확인 후 안내드리겠다는 짧은 답을 쓰고 need_check=true, check_reason에 무엇을 확인해야 하는지 씁니다.
@@ -202,7 +222,7 @@ const SCHEMA = {
   properties: {
     kind: { type: 'string', enum: ['공구', '상담', '자료요청', '인사', '기타'] },
     draft: { type: 'string', description: '고객에게 보낼 답변 초안 (한국어)' },
-    basis: { type: 'array', items: { type: 'string', enum: ['과거답변', '지식문서', '판단기준', '공구데이터'] } },
+    basis: { type: 'array', items: { type: 'string', enum: ['정답카드', '과거답변', '지식문서', '판단기준', '공구데이터'] } },
     need_check: { type: 'boolean', description: '약사가 내용을 꼭 확인해야 하면 true' },
     check_reason: { type: 'string', description: '확인이 필요한 이유 (없으면 빈 문자열)' },
   },
@@ -218,10 +238,11 @@ function fmtDate(ms) {
   return new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
 }
 
-function buildUser({ channel, question, thread, post, cases, kb, gonggu }) {
+function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards }) {
   const parts = [`오늘 날짜(KST): ${kstToday()}`, `채널: ${channel}`];
   if (post) parts.push(`게시물 캡션(앞부분):\n${post}`);
-  parts.push(`## 공구 일정 (친한스토어, 최근 120일 종료분 포함)\n${gonggu || '(없음)'}`);
+  parts.push(`## 공구 일정 (친한스토어${GONGGU_HINT.test(question) ? ', 최근 120일 종료분 포함' : ', 진행중·예정만'})\n${gonggu || '(없음)'}`);
+  if (cards && cards.length) parts.push(`## 정답 카드 (주제별 답변 기준)\n${cards.map((c) => `### [${c.status === 'confirmed' ? '확정' : '검토대기'}] ${c.topic}\n${c.body}`).join('\n\n')}`);
   parts.push(`## 약사님의 과거 답변 (관련도순, 1순위 근거)\n${cases.length ? cases.map((c, i) => `[${i + 1}] (${c.ch}, ${fmtDate(c.at)})\n고객: ${scrub(c.q).slice(0, 500)}\n약사: ${scrub(c.a).slice(0, 900)}`).join('\n\n') : '(관련 과거 답변 없음)'}`);
   parts.push(`## 제품 지식 문서 (2순위 근거)\n${kb.chunks.length ? kb.chunks.map((c) => `### ${c.product} — ${c.section}\n${c.text}`).join('\n\n') : '(관련 문서 없음)'}`);
   if (thread) parts.push(`## 이 ${channel === '댓글' ? '댓글 묶음' : 'DM 대화'}의 앞선 흐름 (이미 답한 내용은 반복하지 말고 새 질문에 답하세요)\n${thread}`);
@@ -229,7 +250,8 @@ function buildUser({ channel, question, thread, post, cases, kb, gonggu }) {
   return parts.join('\n\n');
 }
 
-async function callClaude(env, system, user) {
+// 구조화 출력(JSON) Claude 호출 — 초안·카드 제안 공용
+export async function callClaude(env, system, user, opts = {}) {
   const model = env.DRAFT_MODEL || DEFAULT_MODEL;
   const res = await fetch(API_URL, {
     method: 'POST',
@@ -241,9 +263,9 @@ async function callClaude(env, system, user) {
     },
     body: JSON.stringify({
       model,
-      max_tokens: 6000,
+      max_tokens: opts.maxTokens || 6000,
       fallbacks: 'default',
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
+      output_config: { effort: opts.effort || 'low', format: { type: 'json_schema', schema: opts.schema || SCHEMA } },
       system,
       messages: [{ role: 'user', content: user }],
     }),
@@ -298,29 +320,35 @@ export async function generateDraft(env, type, id, by) {
   if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY 가 설정되지 않았습니다.');
   const t = type === 'dm' ? await dmTarget(db, String(id)) : await commentTarget(db, String(id));
   const terms = extractTerms(t.raw);
-  const [cases, kb, gonggu, docs] = await Promise.all([
+  const [allCases, kb, gonggu, docs, cards] = await Promise.all([
     pastCases(db, terms, t.exclude),
     knowledge(db, t.raw, terms, t.post),
-    gongguContext(db),
+    gongguContext(db, GONGGU_HINT.test(t.raw)),
     kbDocs(db),
+    cardsFor(db, t.raw, terms),
   ]);
+  // 맞는 카드가 있으면 원 사례는 줄인다 (카드가 이미 그 사례들의 요약)
+  const cases = cards.length ? allCases.slice(0, 4) : allCases;
   const system = [
     { type: 'text', text: BASE_RULES },
     { type: 'text', text: docs, cache_control: { type: 'ephemeral' } },
   ];
-  const user = buildUser({ ...t, cases, kb, gonggu });
+  const user = buildUser({ ...t, cases, kb, gonggu, cards });
   const ts = now();
   try {
-    const { out, model } = await callClaude(env, system, user);
+    const { out, model, usage } = await callClaude(env, system, user);
+    const u = usage || {};
     await db.prepare(`
-      INSERT INTO drafts (target_type, target_id, source_id, question, draft, kind, basis, need_check, check_reason, model, status, error, created_by, created_at, used_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?, NULL)
+      INSERT INTO drafts (target_type, target_id, source_id, question, draft, kind, basis, need_check, check_reason, model, status, error, created_by, created_at, used_at, in_tokens, out_tokens, cache_read)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?, NULL, ?, ?, ?)
       ON CONFLICT(target_type, target_id) DO UPDATE SET
         source_id = excluded.source_id, question = excluded.question, draft = excluded.draft, kind = excluded.kind,
         basis = excluded.basis, need_check = excluded.need_check, check_reason = excluded.check_reason, model = excluded.model,
-        status = 'ready', error = NULL, created_by = excluded.created_by, created_at = excluded.created_at, used_at = NULL
+        status = 'ready', error = NULL, created_by = excluded.created_by, created_at = excluded.created_at, used_at = NULL,
+        in_tokens = excluded.in_tokens, out_tokens = excluded.out_tokens, cache_read = excluded.cache_read
     `).bind(type, String(id), t.sourceId, t.question.slice(0, 2000), out.draft, out.kind, JSON.stringify(out.basis || []),
-      out.need_check ? 1 : 0, out.check_reason || '', model, by, ts).run();
+      out.need_check ? 1 : 0, out.check_reason || '', model, by, ts,
+      (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.output_tokens || 0, u.cache_read_input_tokens || 0).run();
   } catch (e) {
     await db.prepare(`
       INSERT INTO drafts (target_type, target_id, source_id, question, status, error, created_by, created_at)
@@ -330,7 +358,7 @@ export async function generateDraft(env, type, id, by) {
     throw e;
   }
   const d = await getDraft(db, type, id);
-  return { ...d, refs: { cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
+  return { ...d, refs: { cards: cards.map((c) => c.topic), cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
 }
 
 // 웹훅에서 부르는 자동 초안: 질문처럼 보이는 고객 댓글만, 하루 상한 안에서. 실패는 조용히 기록만.

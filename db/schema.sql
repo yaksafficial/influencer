@@ -194,5 +194,21 @@ CREATE TABLE IF NOT EXISTS drafts (
   created_by   TEXT,                  -- auto | 직원 이름
   created_at   INTEGER NOT NULL,
   used_at      INTEGER,               -- [넣기]를 누른 시각
+  in_tokens    INTEGER,
+  out_tokens   INTEGER,
+  cache_read   INTEGER,
   PRIMARY KEY (target_type, target_id)
 );
+
+-- 정답 카드: 주제별로 정리한 약사 답변 방향 (원본 = 맥미니 옵시디언 '상담지식/카드/*.md', 매일 밤 업로드)
+-- status: pending(검토대기, 약사 과거 답변에서 자동 정리) | confirmed(약사 확정 — 초안 최우선 근거)
+CREATE TABLE IF NOT EXISTS kb_cards (
+  key         TEXT PRIMARY KEY,       -- 파일 이름
+  topic       TEXT NOT NULL,
+  keywords    TEXT,                   -- 쉼표 구분
+  body        TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'pending',
+  updated_at  INTEGER NOT NULL
+);
+-- 초안 토큰 사용량 (비용 확인용). 기존 DB: ALTER TABLE drafts ADD COLUMN ... (2026-12-12 적용)
+--   in_tokens INTEGER, out_tokens INTEGER, cache_read INTEGER
