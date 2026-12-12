@@ -38,6 +38,8 @@ influencer/
 │       ├── conversations.js, messages/send.js
 │       ├── gonggu.js, cases.js  ← 맥미니 에이전트용 (공구 스냅샷 수신, 비식별 상담 기록)
 │       ├── _draft.js, draft.js, knowledge.js, cards/propose.js ← AI 답변 초안·정답 카드
+│       ├── profile.js        ← 고객메모 (DM 상대 건강 이력 AI 정리)
+│       ├── dm-import.js      ← 인스타 내보내기 DM 과거 기록 넣기 (맥미니)
 │       └── kits.js, staff.js, log.js, auth/*
 ├── event-prompt.md           ← 당첨자폼 상세 스펙 (참조용)
 ├── CLAUDE.md                 ← 이 파일
@@ -108,7 +110,7 @@ influencer/
 - 계정 연결: **신규 Meta 앱은 통합 로그인(Unified login)만 지원**. 대시보드 '2. 액세스 토큰 생성'에서 받은 토큰을 inbox 설정 › [토큰으로 연결]에 붙여넣음 (`functions/api/ig/token.js`). 토큰 접두어로 호스트 판별: `EAA…` → graph.facebook.com(`api_host='facebook'`, 만료 없음), `IGAA…` → graph.instagram.com(구 Instagram 로그인, 60일·자동 갱신)
 - 모든 IG 호출은 `/{ig_user_id}/...` 경로 + `igFetch(env, account, …)` 로 호스트 자동 선택. `IG_APP_SECRET` 은 Meta 앱 시크릿(웹훅 서명 검증)
 - 과거 응대 검색: 댓글·DM 상단 검색란 / [검색] 탭 → `GET /api/ig/search?q=&scope=all|comments|dm` (띄어쓰기 단어 AND, LIKE 부분 일치). 댓글은 원 댓글+답글 묶음, DM은 일치 메시지 앞2·뒤3 맥락. 우리 답변에 [복사]
-- 과거 기록 채우기: DM [이전 대화 더 불러오기] (`conversations?sync=1&older=1`, 커서 settings.dm_list_after, 20개씩). 댓글 동기화는 저장 수 < 인스타 댓글 수인 게시물을 최신순 12개, 게시물당 최대 3페이지(Meta 호출 36회 한도)
+- 과거 기록 채우기: DM 은 인스타 내보내기 파일로 채움(아래 '내 정보 다운로드' 참고) — [이전 대화 더 불러오기] 버튼은 2026-12-12 제거(API `older=1` 은 남아 있음). [동기화]는 유지(DM 웹훅이 빠질 때 최근 대화를 받아 옴). 댓글 동기화는 저장 수 < 인스타 댓글 수인 게시물을 최신순 12개, 게시물당 최대 3페이지(Meta 호출 36회 한도)
 - 게시물 목록 기본 정렬은 최근 댓글순(`media?sort=activity`, 업로드순은 `sort=posted`). 캡션 없는 게시물(웹훅으로 먼저 생긴 행)은 `fillMediaInfo`/`fillMissingMedia` 로 채움(실패 시 하루 뒤 재시도)
 - 자료 자동화: 자료 키워드가 짧은 댓글(30자 이내)에 3번 이상 → 게시물 기본 자료로 자동 연결(웹훅 `autoAssignKit`, [게시물에 자동 연결] `kits/auto`). 발송 `kit_id:'auto'` = 댓글마다 그 게시물의 자료. 자료 출처는 노션 '명훈약사 라이브러리' → 공개 링크 `https://cut-smile-1fe.notion.site/<페이지ID>`
 - DM: Enter 전송/Shift+Enter 줄바꿈(한글 조합 중 무시), [안 읽음으로](CS 내부 표시만). 동기화 건너뛰기 기준은 `conversations.api_synced_at`(웹훅이 last_message_at 을 올려도 다른 앱 답장 누락 안 되게)
@@ -124,6 +126,10 @@ influencer/
   - 비용: drafts.in_tokens/out_tokens/cache_read 에 기록. 실측(2026-12-12) 초안 1건 약 $0.03~0.08 (45~110원)
   - 공구 문의: 날짜·가격은 gonggu_plans 만 근거(과거 답변·카드의 날짜 사용 금지). 묻는 제품의 진행중·예정·일정확정·옵션선택 일정이 없으면 초안 대신 '[약사님 직접 답변] …' 메모 + need_check (화면에서 [넣기] 버튼 숨김)
   - 인스타 '내 정보 다운로드' DM: 맥미니 `dyi_inbox.py` 가 `POST /api/ig/dm-import`(Bearer `GONGGU_RELAY_SECRET`)로 D1 messages 에 넣음(id `dyi_…`, source 'import', 하루 12,000건 — D1 쓰기 한도, cases_sync 끝에서 이어서). 인박스에 있는 대화는 API 로 받은 구간 이전만 붙이고, 없는 대화는 participant_id `dyi:<아이디>`(DM 목록에 안 나옴, 검색·초안 근거만). 그 고객이 다시 DM 하면 `fetchProfile` → `mergeImportedDm` 으로 합침. 원본은 맥미니 `~/yaksa-agent/인스타_내보내기/`(공개 저장소 금지). 사례화는 `dyi_import.py`(kind 'DM과거')
+  - DM 과거 답변 검색은 원본 messages 가 아니라 kb_cases(질문→답변 쌍, 서버에서 scrub)에서 — 맥미니 `cards.py` 가 매일 cases.jsonl 질문형 전체를 `knowledge` 로 올림(`cases_full`, 300개씩). messages 가 수만 건이라 초안마다 훑으면 D1 읽기 한도(하루 500만) 위험
+  - 내보내기 DM 의 자동 발송 문구(같은 문장 4회 이상)는 source='import_auto' — 스레드에 [자동 발송]으로 흐리게, 고객메모·AI 는 제외. 상담 메시지 먼저 넣고 자동 발송 기록은 나중에
+  - 정답 카드에 내보내기 과거 DM(kind 'DM과거', 2,428건)을 쓰려면 맥미니 `~/.config/yaksa/cards_dyi_ok` 파일 생성(비용 약 2~3만원, 약사 승인 후)
+- 고객메모 (`profile.js`, D1 `customer_profiles`): DM 스레드 상단 [🗂 고객메모] — 대화(자동 발송 제외)를 읽어 요약·기저 질환·병원약·영양제·불편 증상·가족(관계만)·주의를 연-월과 함께 정리. 이름·아이디·연락처·주소·주문번호는 저장 안 함. 대화를 열 때 메시지 수가 바뀌었으면 자동 갱신(기존 메모 + 새 메시지만 보내는 증분, 하루 150건 상한), [다시 정리]는 전체 재작성. DM AI 초안에 이 메모가 함께 들어감. 비용 실측: 176메시지 대화 1회 약 170원
   - drafts.used_at: [넣기]를 누른 시각 → 학습 루프에서 초안과 실제 보낸 답 비교용
 
 ### dashboard.html (공구 매출 대시보드)
