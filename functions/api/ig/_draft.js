@@ -48,18 +48,27 @@ const scoreText = (text, terms) => terms.reduce((n, t) => n + (String(text || ''
 async function pastCases(db, terms, exclude) {
   if (!terms.length) return [];
   const binds = terms.map((t) => `%${t}%`);
-  const cr = await db.prepare(`
-    SELECT q.id AS qid, q.text AS q, r.text AS a, r.timestamp AS at, m.caption AS post
-    FROM comments q
-    JOIN comments r ON r.parent_id = q.id AND r.is_mine = 1
-    LEFT JOIN media m ON m.id = q.media_id
+  // 인스타는 대댓글을 모두 원 댓글 아래 한 줄로 모은다(parent_id = 원 댓글).
+  // 그래서 고객 글의 답 = 같은 묶음에서 그 글 이후 처음 달린 약사 답글.
+  const qs = (await db.prepare(`
+    SELECT q.id AS qid, q.text AS q, q.timestamp AS qts, COALESCE(q.parent_id, q.id) AS root, m.caption AS post
+    FROM comments q LEFT JOIN media m ON m.id = q.media_id
     WHERE q.is_mine = 0 AND (${likeAny('q.text', terms)})
-    ORDER BY r.timestamp DESC LIMIT 80
-  `).bind(...binds).all();
+    ORDER BY q.timestamp DESC LIMIT 120
+  `).bind(...binds).all()).results.filter((r) => r.root !== exclude.threadRoot);
+  const roots = [...new Set(qs.map((r) => r.root))];
+  const replies = new Map();
+  for (let i = 0; i < roots.length; i += 90) {
+    const part = roots.slice(i, i + 90);
+    const rr = (await db.prepare(`
+      SELECT parent_id, text, timestamp FROM comments WHERE is_mine = 1 AND parent_id IN (${part.map(() => '?').join(',')}) ORDER BY timestamp
+    `).bind(...part).all()).results;
+    for (const r of rr) { if (!replies.has(r.parent_id)) replies.set(r.parent_id, []); replies.get(r.parent_id).push(r); }
+  }
   const out = [];
-  for (const r of cr.results) {
-    if (r.qid === exclude.commentId) continue;
-    out.push({ ch: '댓글', q: r.q, a: r.a, at: r.at, post: r.post, score: scoreText(r.q, terms) });
+  for (const r of qs) {
+    const a = (replies.get(r.root) || []).find((x) => x.timestamp >= r.qts);
+    if (a) out.push({ ch: '댓글', q: r.q, a: a.text, at: a.timestamp, post: r.post, score: scoreText(r.q, terms) });
   }
   const dr = await db.prepare(`
     SELECT id, participant_id, text, timestamp FROM messages
@@ -214,7 +223,7 @@ function buildUser({ channel, question, thread, post, cases, kb, gonggu }) {
   parts.push(`## 공구 일정 (친한스토어, 최근 120일 종료분 포함)\n${gonggu || '(없음)'}`);
   parts.push(`## 약사님의 과거 답변 (관련도순, 1순위 근거)\n${cases.length ? cases.map((c, i) => `[${i + 1}] (${c.ch}, ${fmtDate(c.at)})\n고객: ${scrub(c.q).slice(0, 500)}\n약사: ${scrub(c.a).slice(0, 900)}`).join('\n\n') : '(관련 과거 답변 없음)'}`);
   parts.push(`## 제품 지식 문서 (2순위 근거)\n${kb.chunks.length ? kb.chunks.map((c) => `### ${c.product} — ${c.section}\n${c.text}`).join('\n\n') : '(관련 문서 없음)'}`);
-  if (thread) parts.push(`## 이 DM 대화의 최근 흐름\n${thread}`);
+  if (thread) parts.push(`## 이 ${channel === '댓글' ? '댓글 묶음' : 'DM 대화'}의 앞선 흐름 (이미 답한 내용은 반복하지 말고 새 질문에 답하세요)\n${thread}`);
   parts.push(`## 답변할 고객 ${channel === '댓글' ? '댓글' : '메시지'}\n${question}`);
   return parts.join('\n\n');
 }
@@ -253,12 +262,15 @@ async function commentTarget(db, id) {
     SELECT c.id, c.text, c.parent_id, c.is_mine, m.caption FROM comments c LEFT JOIN media m ON m.id = c.media_id WHERE c.id = ?
   `).bind(id).first();
   if (!c) throw new Error('댓글을 찾을 수 없습니다.');
-  let question = scrub(c.text);
-  if (c.parent_id) {
-    const p = await db.prepare('SELECT text FROM comments WHERE id = ?').bind(c.parent_id).first();
-    if (p) question = `(원 댓글: ${scrub(p.text)})\n${question}`;
-  }
-  return { channel: '댓글', sourceId: c.id, question, raw: c.text, post: c.caption ? scrub(c.caption).slice(0, 400) : '', exclude: { commentId: c.id } };
+  // 같은 묶음(원 댓글 + 대댓글)에서 이 글 앞의 대화 — 같은 고객이 이어서 묻는 경우가 많다
+  const root = c.parent_id || c.id;
+  const prev = (await db.prepare(`
+    SELECT is_mine, text, timestamp FROM comments WHERE (id = ? OR parent_id = ?) AND id != ? AND timestamp <= (SELECT timestamp FROM comments WHERE id = ?)
+    ORDER BY timestamp DESC LIMIT 10
+  `).bind(root, root, c.id, c.id).all()).results.reverse();
+  const thread = prev.map((m) => `${m.is_mine ? '약사' : '고객'}: ${scrub(m.text).slice(0, 600)}`).join('\n');
+  return { channel: '댓글', sourceId: c.id, question: scrub(c.text), raw: c.text, thread,
+    post: c.caption ? scrub(c.caption).slice(0, 400) : '', exclude: { commentId: c.id, threadRoot: root } };
 }
 
 async function dmTarget(db, pid) {

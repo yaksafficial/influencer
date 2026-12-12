@@ -87,9 +87,9 @@ export async function onRequestGet(context) {
     // 내 계정(인스타 앱 포함)으로 답글이 달린 댓글은 처리 완료로 표시
     await db.prepare(`
       UPDATE comments SET status = 'done', handled_by = COALESCE(handled_by, '인스타 앱'),
-        replied_at = COALESCE(replied_at, (SELECT MAX(r.timestamp) FROM comments r WHERE r.parent_id = comments.id AND r.is_mine = 1))
+        replied_at = COALESCE(replied_at, (SELECT MIN(r.timestamp) FROM comments r WHERE r.parent_id = COALESCE(comments.parent_id, comments.id) AND r.is_mine = 1 AND r.timestamp >= comments.timestamp))
       WHERE status = 'open' AND is_mine = 0
-        AND EXISTS (SELECT 1 FROM comments r WHERE r.parent_id = comments.id AND r.is_mine = 1)
+        AND EXISTS (SELECT 1 FROM comments r WHERE r.parent_id = COALESCE(comments.parent_id, comments.id) AND r.is_mine = 1 AND r.timestamp >= comments.timestamp)
     `).run();
     await logActivity(db, context.data.session.name, 'sync_comments', mediaId ? 'media' : null, mediaId, `${synced}건${partial ? ' (일부, 다시 누르면 이어서)' : ''}`);
   }

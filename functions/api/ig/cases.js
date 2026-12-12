@@ -21,16 +21,36 @@ export async function onRequestGet(context) {
   const since = Number(new URL(context.request.url).searchParams.get('since')) || 0;
   const until = Date.now();
 
-  // ── 댓글: 고객 댓글(원 댓글) → 우리 답글 ──
-  const cr = await db.prepare(`
-    SELECT q.id AS qid, q.text AS q, q.timestamp AS qts, r.text AS a, r.timestamp AS ats, r.handled_by AS by,
-           substr(m.caption, 1, 80) AS post
-    FROM comments r
-    JOIN comments q ON q.id = r.parent_id
-    LEFT JOIN media m ON m.id = r.media_id
-    WHERE r.is_mine = 1 AND q.is_mine = 0 AND r.timestamp >= ?
-    ORDER BY r.timestamp
-  `).bind(since).all();
+  // ── 댓글: 고객 글 묶음 → 우리 답글 ──
+  // 인스타는 대댓글을 모두 원 댓글 아래로 모으므로(parent_id = 원 댓글), 같은 묶음 안에서
+  // '직전 우리 답글 이후 ~ 이번 답글 전'의 고객 글을 이번 답글의 질문으로 본다.
+  const rows = (await db.prepare(`
+    SELECT c.id, COALESCE(c.parent_id, c.id) AS root, c.is_mine, c.text, c.timestamp, c.handled_by, c.media_id
+    FROM comments c
+    WHERE COALESCE(c.parent_id, c.id) IN (SELECT DISTINCT parent_id FROM comments WHERE is_mine = 1 AND parent_id IS NOT NULL AND timestamp >= ?)
+    ORDER BY c.timestamp
+  `).bind(since).all()).results;
+  const caps = new Map();
+  const mids = [...new Set(rows.map((r) => r.media_id).filter(Boolean))];
+  for (let i = 0; i < mids.length; i += 90) {
+    const part = mids.slice(i, i + 90);
+    for (const m of (await db.prepare(`SELECT id, substr(caption, 1, 80) AS cap FROM media WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results) caps.set(m.id, m.cap);
+  }
+  const threads = new Map();
+  for (const r of rows) { if (!threads.has(r.root)) threads.set(r.root, []); threads.get(r.root).push(r); }
+  const cr = { results: [] };
+  for (const list of threads.values()) {
+    let pending = [];
+    for (const r of list) {
+      if (!r.is_mine) { pending.push(r); continue; }
+      if (pending.length && r.timestamp >= since) {
+        cr.results.push({ qid: pending[0].id, q: pending.map((x) => x.text).join('\n'), qts: pending[0].timestamp,
+          a: r.text, ats: r.timestamp, by: r.handled_by, post: caps.get(r.media_id || pending[0].media_id) || '' });
+      }
+      pending = [];
+    }
+  }
+  cr.results.sort((a, b) => a.ats - b.ats);
   const comments = [];
   for (const r of cr.results) {
     comments.push({

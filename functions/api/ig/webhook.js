@@ -89,12 +89,12 @@ async function handlePayload(context, payload) {
       }
       // 질문처럼 보이는 새 고객 댓글은 답변 초안을 미리 써 둔다 (발송은 사람이)
       if (!isMine) context.waitUntil(autoDraftComment(env, String(v.id), v.text || ''));
-      // 내 계정이 단 답글이면 원 댓글을 처리 완료로
+      // 내 계정이 단 답글이면 같은 묶음에서 그 전에 달린 고객 글(원 댓글·대댓글)을 처리 완료로
       if (isMine && v.parent_id) {
         await db.prepare(`
           UPDATE comments SET status = 'done', handled_by = COALESCE(handled_by, '인스타 앱'), replied_at = COALESCE(replied_at, ?)
-          WHERE id = ? AND status = 'open'
-        `).bind(entryTime, String(v.parent_id)).run();
+          WHERE (id = ? OR parent_id = ?) AND is_mine = 0 AND status = 'open' AND timestamp <= ?
+        `).bind(entryTime, String(v.parent_id), String(v.parent_id), entryTime).run();
       }
       await setSetting(db, 'webhook_last_comment_at', ts);
     }
