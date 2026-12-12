@@ -5,7 +5,8 @@
 //   { chunks: [{ chunk_id, product, aliases, section, text }], chunks_full: true, chunks_part: n, chunks_total: n }
 //                                                                          ← 노션 2층 지식문서(약사피셜 RAG chunks.js)
 // GET  /api/ig/knowledge   (로그인 세션) 문서·카드·지식 조각 현황
-import { json, error, readJson, checkAgentAuth, now, setSetting, getSetting } from './_lib.js';
+//   (지식 조각만은 KB_SYNC_SECRET 으로도 받는다 — 약사피셜 RAG 저장소 GitHub Actions, chunks.js 가 바뀔 때)
+import { json, error, readJson, checkAgentAuth, checkKbSyncAuth, now, setSetting, getSetting } from './_lib.js';
 
 const KEYS = new Set(['style', 'criteria']);
 const MAX_BODY = 40000;
@@ -18,9 +19,11 @@ async function upsertJson(db, sql, rows) {
 
 export async function onRequestPost(context) {
   const auth = checkAgentAuth(context.env, context.request);
-  if (!auth.ok) return error(auth.message, auth.status);
+  const chunksOnly = !auth.ok && checkKbSyncAuth(context.env, context.request);
+  if (!auth.ok && !chunksOnly) return error(auth.message, auth.status);
   const db = context.env.DB;
   const b = await readJson(context.request);
+  if (chunksOnly) { delete b.docs; delete b.cards; }
   const out = { ok: true };
 
   if (Array.isArray(b.docs)) {

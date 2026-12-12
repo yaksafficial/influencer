@@ -47,6 +47,14 @@ export function timingSafeEqual(a, b) {
 }
 
 // 맥미니 에이전트(공구 중계·상담 기록 내려받기) 인증: Authorization: Bearer <GONGGU_RELAY_SECRET>
+// 지식 조각 전용 키 (약사피셜 RAG 저장소 GitHub Actions). 지식 조각 업로드 외에는 쓸 수 없다.
+export function checkKbSyncAuth(env, request) {
+  const secret = env.KB_SYNC_SECRET;
+  const auth = request.headers.get('Authorization') || '';
+  const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  return !!(secret && given && timingSafeEqual(given, secret));
+}
+
 export function checkAgentAuth(env, request) {
   const secret = env.GONGGU_RELAY_SECRET;
   if (!secret) return { ok: false, status: 500, message: '서버에 GONGGU_RELAY_SECRET 이 설정되지 않았습니다.' };

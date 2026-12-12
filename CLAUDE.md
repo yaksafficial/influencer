@@ -37,7 +37,7 @@ influencer/
 │       ├── media.js, comments.js, comments/reply.js, comments/private-reply.js
 │       ├── conversations.js, messages/send.js
 │       ├── gonggu.js, cases.js  ← 맥미니 에이전트용 (공구 스냅샷 수신, 비식별 상담 기록)
-│       ├── _draft.js, draft.js, knowledge.js ← AI 답변 초안
+│       ├── _draft.js, draft.js, knowledge.js, cards/propose.js ← AI 답변 초안·정답 카드
 │       └── kits.js, staff.js, log.js, auth/*
 ├── event-prompt.md           ← 당첨자폼 상세 스펙 (참조용)
 ├── CLAUDE.md                 ← 이 파일
@@ -63,7 +63,7 @@ influencer/
 - **단일 파일 유지**: 각 페이지는 HTML 하나에 CSS + JS 포함. 외부 파일 분리 금지.
 - **빌드 없음**: 정적 호스팅. Cloudflare Pages 배포.
 - **토큰/키 하드코딩 금지**: 사용자가 UI에서 로그인 또는 직접 입력. localStorage에 저장.
-  - 예외: `inbox.html` 은 직원과 데이터를 공유해야 하므로 서버(Pages Functions + D1)를 사용. 비밀값은 Cloudflare 환경변수(`IG_APP_SECRET`, `IG_WEBHOOK_VERIFY_TOKEN`, `INBOX_ADMIN_PASSWORD`, `CS_SSO_SECRET`, `GONGGU_RELAY_SECRET`, `ANTHROPIC_API_KEY`)에만 둔다.
+  - 예외: `inbox.html` 은 직원과 데이터를 공유해야 하므로 서버(Pages Functions + D1)를 사용. 비밀값은 Cloudflare 환경변수(`IG_APP_SECRET`, `IG_WEBHOOK_VERIFY_TOKEN`, `INBOX_ADMIN_PASSWORD`, `CS_SSO_SECRET`, `GONGGU_RELAY_SECRET`, `ANTHROPIC_API_KEY`, `KB_SYNC_SECRET`)에만 둔다.
 - **CSS 변수 사용**: 테마 색상은 `--accent` (RGB), `--accent-hex` (HEX) 변수 사용.
 - **pseudo-element 사용 금지**: html2canvas 호환성 문제로 실제 DOM 요소 사용 (`.calendar-bg`, `.week-line`, `.date-circle`).
 
@@ -116,10 +116,12 @@ influencer/
 - D1 적용: `wrangler d1 execute influencer-inbox --remote --file=db/schema.sql`
 - 공구 데이터(상담 초안용): 맥미니 `~/yaksa-agent/gonggu-relay/relay.py`(launchd `com.yaksa.gonggu-relay`, 매일 07:10·12:10·17:10·22:10, 로그 `logs/relay.log`. 바탕화면은 macOS 보호 폴더라 예약 실행 불가)가 친한스토어 어드민 API(`api.store.friendly-pharmacist.com`, 기본 python User-Agent 는 403 → 브라우저 UA 필요)에서 일정확정·옵션선택·진행예정·진행중 + 최근 400일 진행종료를 받아 `POST /api/ig/gonggu`(Bearer `GONGGU_RELAY_SECRET`, 세션 예외)로 스냅샷 전송 → D1 `gonggu_plans`. 바뀐 행만 쓰고 스냅샷에 없는 행(취소)은 삭제. 커미션·정산·연락처는 보내지도 저장하지도 않음. 옵션선택(T6) 가격은 미확정일 수 있어 고객에게 안내하지 않음(날짜는 거의 확정). 토큰·설정은 맥미니 `~/.config/yaksa/`(권한 600)
 - 상담 기록 내려받기: `GET /api/ig/cases?since=<ms>` (Bearer `GONGGU_RELAY_SECRET`, 세션 예외). 고객 댓글→우리 답글, DM 고객 묶음→우리 답장 묶음을 비식별(@아이디·전화·이메일·구매번호·호칭 이름 제거, 대화는 해시) 후 반환. 맥미니 `~/yaksa-agent/gonggu-relay/cases_sync.py`(launchd `com.yaksa.cases-sync`, 매일 23:40)가 옵시디언 보관함 `~/yaksa-agent/상담지식/`(스타일 가이드·판단 기준·월별 사례·cases.jsonl)에 누적. **고객 상담 내용은 이 공개 저장소에 절대 커밋하지 않는다.**
-- AI 답변 초안 (`functions/api/ig/_draft.js`, `draft.js`, `knowledge.js`): 근거 우선순위 ① 약사 과거 답변(D1 댓글 답글·DM 답장) ② 판단 기준(kb_docs)·제품 지식(kb_chunks) ③ 없으면 "확인 후 안내" + ⚠️약사 확인. 공구 질문은 gonggu_plans(옵션선택 가격 미안내). 말투는 kb_docs 'style'. Claude API(`ANTHROPIC_API_KEY`, 모델 기본 `claude-opus-5-5`, 바꾸려면 Pages 환경변수 `DRAFT_MODEL`), 구조화 출력. **자동 발송 없음** — 화면의 [넣기] → 사람이 확인·전송
+- AI 답변 초안 (`functions/api/ig/_draft.js`, `draft.js`, `knowledge.js`): 근거 우선순위 ⓪ 정답 카드 [확정](kb_cards) ① 약사 과거 답변(D1 댓글 답글·DM 답장)·카드 [검토대기] ② 판단 기준(kb_docs)·제품 지식(kb_chunks) ③ 없으면 "확인 후 안내" + ⚠️약사 확인. 공구 질문은 gonggu_plans(옵션선택 가격 미안내). 말투는 kb_docs 'style'. Claude API(`ANTHROPIC_API_KEY`, 모델 기본 `claude-opus-5-5`, 바꾸려면 Pages 환경변수 `DRAFT_MODEL`), 구조화 출력. **자동 발송 없음** — 화면의 [넣기] → 사람이 확인·전송
   - 자동 작성: 웹훅으로 들어온 질문형 고객 댓글(하루 80건 상한), DM 은 대화를 열 때 마지막 고객 메시지 기준으로 1회. 나머지는 [✨ AI 초안 쓰기]
   - kb_docs: 맥미니 `kb_upload.py`(cases_sync 끝에서 매일 23:40)가 옵시디언 `01 답변 스타일 가이드`·`02 판단 기준`을 `POST /api/ig/knowledge`(Bearer `GONGGU_RELAY_SECRET`)로 올림 — 옵시디언에서 고치면 다음 날 초안에 반영
-  - kb_chunks: 약사피셜 RAG 앱(yaksafficial-rag) `src/chunks.js`(노션 2층 지식문서) 711조각을 D1 에 적재(2026-12-10). 노션 지식문서가 바뀌면 다시 적재 필요(아직 자동 아님)
+  - kb_chunks: 약사피셜 RAG 앱(yaksafficial-rag) `src/chunks.js`(노션 2층 지식문서). rag 저장소에 `src/chunks.js` 가 push 되면(상담 지식화 후 자동) GitHub Actions `cs-kb-sync.yml` → `scripts/push_cs_kb.mjs` 가 `POST /api/ig/knowledge`(Bearer `KB_SYNC_SECRET`, 지식 조각만 가능)로 100개씩 나눠 전체 동기화(바뀐 것만 쓰고 없어진 조각 삭제). rag 저장소 시크릿 `KB_SYNC_SECRET` 필요(값 사본: 맥미니 `~/.config/yaksa/kb_sync_secret.txt`)
+  - 정답 카드(kb_cards): 주제별로 약사 답변 방향을 묶은 것. 옵시디언 `상담지식/카드/<주제>.md`. 맥미니 `cards.py`(cases_sync 끝, 매일 23:40)가 ① 체크된 승인 반영(맨 위 '- [x] 약사 확인 완료' = 확정, '## 수정 제안'의 '이 제안 적용/버리기') ② 새 질문형 상담을 `POST /api/ig/cards/propose`(Bearer `GONGGU_RELAY_SECRET`, 저장 없음)로 보내 새 카드/수정 제안 ③ 전체 카드를 knowledge 로 업로드(`cards_full`). 처리한 사례 id 는 `~/.config/yaksa/cards_state.json`. 2026-12-12 첫 생성: 질문형 492건 → 53장(모두 검토대기). '## 근거 사례'·'## 수정 제안'은 서버에 안 올라감
+  - 비용: drafts.in_tokens/out_tokens/cache_read 에 기록. 실측(2026-12-12) 초안 1건 약 $0.03~0.08 (45~110원)
   - drafts.used_at: [넣기]를 누른 시각 → 학습 루프에서 초안과 실제 보낸 답 비교용
 
 ### dashboard.html (공구 매출 대시보드)

@@ -144,12 +144,21 @@ function kstToday() {
 
 // ── 정답 카드 (주제별로 약사 답변 방향을 묶은 것. 옵시디언 '카드/' → kb_cards) ──
 // 확정 카드 = 약사가 검토한 최신 기준(최우선), 검토대기 = 과거 답변 요약(과거 답변과 같은 무게)
+// 한글 표기 ↔ 영문 표기 통일 (비타민디 = 비타민d, 케이투 = k2 …)
+const SPELL = [[/비타민디/g, '비타민d'], [/비타민씨/g, '비타민c'], [/비타민비/g, '비타민b'], [/비타민이/g, '비타민e'],
+  [/케이투/g, 'k2'], [/오메가쓰리/g, '오메가3'], [/코큐텐/g, 'coq10'], [/큐텐/g, 'q10']];
+function norm(s) {
+  let t = String(s || '').toLowerCase().replace(/\s+/g, '');
+  for (const [re, to] of SPELL) t = t.replace(re, to);
+  return t;
+}
+
 async function cardsFor(db, text, terms) {
   const rows = (await db.prepare('SELECT key, topic, keywords, body, status FROM kb_cards').all()).results;
   if (!rows.length) return [];
-  const t = String(text || '').toLowerCase().replace(/\s+/g, '');
+  const t = norm(text);
   const scored = rows.map((c) => {
-    const kws = String(c.keywords || '').split(',').map((k) => k.trim().toLowerCase().replace(/\s+/g, '')).filter((k) => k.length >= 2);
+    const kws = String(c.keywords || '').split(',').map((k) => norm(k)).filter((k) => k.length >= 2);
     let score = 0;
     for (const k of kws) if (t.includes(k)) score += 2;
     score += scoreText(c.topic, terms);
