@@ -250,9 +250,15 @@ function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards }
   return parts.join('\n\n');
 }
 
+// 글자 수로 자르다 이모지(서로게이트 쌍)가 반쪽 나면 Claude API 가 JSON 오류(400)를 낸다 → 반쪽 제거
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const wellFormed = (t) => String(t).replace(LONE_SURROGATE, '');
+
 // 구조화 출력(JSON) Claude 호출 — 초안·카드 제안 공용
 export async function callClaude(env, system, user, opts = {}) {
   const model = env.DRAFT_MODEL || DEFAULT_MODEL;
+  system = system.map((b) => ({ ...b, text: wellFormed(b.text) }));
+  user = wellFormed(user);
   const res = await fetch(API_URL, {
     method: 'POST',
     headers: {
