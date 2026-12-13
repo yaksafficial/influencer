@@ -146,13 +146,23 @@ async function guidesFor(db, text, terms, caption) {
   matched = matched.slice(0, 3);
   const rows = (await db.prepare(`SELECT product, kind, section, text FROM kb_guides WHERE product IN (${matched.map(() => '?').join(',')})`)
     .bind(...matched).all()).results;
-  const scored = rows.map((r) => ({ ...r, score: scoreText(r.section, terms) * 2 + scoreText(r.text, terms) + (r.kind === '사용설명서' ? 0.5 : 0) }))
-    .sort((a, b) => b.score - a.score);
+  // 오픈피드의 '대상·섭취 방법' 조각은 항상 앞쪽에. 질문답(사용설명서)이 없는 제품은 오픈피드를 통째로(보통 1~3조각) 넣는다.
+  const hasQa = new Set(rows.filter((r) => r.kind === '사용설명서').map((r) => r.product));
+  const scored = rows.map((r) => ({
+    ...r,
+    score: scoreText(r.section, terms) * 2 + scoreText(r.text, terms) + (r.kind === '사용설명서' ? 0.5 : 0)
+      + (/대상·섭취/.test(r.section) ? 3 : 0),
+  })).sort((a, b) => b.score - a.score);
   const items = [];
-  let size = 0, feeds = 0;
+  let size = 0;
+  const feeds = {};
   for (const r of scored) {
-    if (items.length >= 8 || size > 7000) break;
-    if (r.kind === '오픈피드') { if (feeds >= 1) continue; feeds++; }
+    if (items.length >= 8 || size > 7500) break;
+    if (r.kind === '오픈피드') {
+      const cap = hasQa.has(r.product) ? 1 : 3;
+      feeds[r.product] = (feeds[r.product] || 0) + 1;
+      if (feeds[r.product] > cap) continue;
+    }
     const body = r.text.length > 1800 ? r.text.slice(0, 1800) + '…' : r.text;
     items.push({ product: r.product, kind: r.kind, section: r.section, text: body });
     size += body.length;
