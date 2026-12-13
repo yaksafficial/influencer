@@ -170,6 +170,68 @@ async function guidesFor(db, text, terms, caption) {
   return { matched, items };
 }
 
+// ── 상시 할인 링크 (약사피셜 특가 링크 페이지 yaksafficial-links 의 구글시트, 6시간 캐시) ──
+const LINKS_CSV = 'https://docs.google.com/spreadsheets/d/1dde3qNhVycvFxyUjgnEXb_aDyugy1P9svRJTKPt0Nn8/gviz/tq?tqx=out:csv&gid=0';
+const LINKS_PAGE = 'https://yaksafficial-links.vercel.app/';
+function parseCsv(text) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += ch;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+async function specialLinks(db) {
+  const at = Number(await getSetting(db, 'special_links_at')) || 0;
+  let cached = null;
+  try { cached = JSON.parse((await getSetting(db, 'special_links')) || 'null'); } catch (_) {}
+  if (cached && now() - at < 6 * 3600e3) return cached;
+  try {
+    const r = await fetch(LINKS_CSV, { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) throw new Error(String(r.status));
+    const rows = parseCsv(await r.text());
+    const h = rows.shift() || [];
+    const ix = (k) => h.indexOf(k);
+    const list = rows.map((x) => ({
+      name: String(x[ix('상품명')] || '').replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim(),
+      link: String(x[ix('판매링크')] || '').trim(),
+      price: String(x[ix('판매가')] || '').trim(),
+      discount: String(x[ix('할인율')] || '').trim(),
+    })).filter((x) => x.name && /^https?:\/\//.test(x.link));
+    if (list.length) {
+      await setSetting(db, 'special_links', JSON.stringify(list));
+      await setSetting(db, 'special_links_at', String(now()));
+      return list;
+    }
+  } catch (_) { /* 시트를 못 읽으면 지난 캐시 사용 */ }
+  return cached || [];
+}
+// 질문에 나온 제품(사용설명서 별칭으로 찾은 제품 + 질문 원문)과 이름이 맞는 상시 할인 링크
+async function linksFor(db, text, guideProducts) {
+  const list = await specialLinks(db);
+  if (!list.length) return [];
+  const keys = new Set();
+  if (guideProducts.length) {
+    const rows = (await db.prepare(`SELECT product, MAX(aliases) AS aliases FROM kb_guides WHERE product IN (${guideProducts.map(() => '?').join(',')}) GROUP BY product`)
+      .bind(...guideProducts).all()).results;
+    for (const r of rows) for (const a of [r.product, ...String(r.aliases || '').split(',')]) { const k = norm(a); if (k.length >= 3) keys.add(k); }
+  }
+  const t = norm(text);
+  return list.map((x) => {
+    const n = norm(x.name);
+    let hit = 0;
+    for (const k of keys) if (n.includes(k)) hit = Math.max(hit, k.length);
+    // 질문에 상품명 핵심(브랜드 뺀 4글자 이상 덩어리)이 그대로 있으면
+    for (const w of x.name.split(/[\s()]+/)) { const k = norm(w); if (k.length >= 4 && !/^(약사피셜|스페셜|개월분|\d+)/.test(k) && t.includes(k)) hit = Math.max(hit, k.length); }
+    return hit ? { ...x, hit } : null;
+  }).filter(Boolean).sort((a, b) => b.hit - a.hit).slice(0, 4).map(({ hit, ...x }) => x);
+}
+
 function kstToday() {
   return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 }
@@ -245,8 +307,9 @@ const BASE_RULES = `당신은 인스타그램 계정 '약사피셜'(명훈약사
 - 오늘 날짜와 비교해 판단합니다.
   · 진행중: 마감일 안내. 진행예정·일정확정: 오픈일 안내(옵션·가격이 있으면 안내 가능).
   · 옵션선택 단계: 날짜는 안내해도 되지만 구성·가격은 아직 확정 전이니 "구성과 가격은 오픈 때 안내드릴게요" 식으로만 말합니다.
+- '상시 할인 링크'(약사피셜 특가 링크 페이지)에 묻는 제품이 있으면, 다음 공구까지 한 달 넘게 남았거나 일정이 없을 때 "공구 전 소량이 필요하시면 상시 할인 링크도 있어요" 식으로 그 링크를 그대로 안내할 수 있습니다(공구 할인폭이 더 크다고 덧붙임). 목록에 없는 링크는 만들지 마세요. 공구 주기(3~4개월 등)를 근거로 다음 공구 날짜를 추측하지 마세요.
 - 고객이 묻는 제품의 진행중·진행예정·일정확정·옵션선택 일정이 목록에 하나도 없으면(종료된 것만 있거나 아예 없으면) 고객용 답을 쓰지 마세요.
-  이때 draft 는 반드시 "[약사님 직접 답변] " 으로 시작하고, 고객이 묻는 제품과 친한스토어에 잡힌 다음 일정이 없다는 사실(마지막 종료일이 있으면 함께)을 한 줄로 적습니다. kind='공구', need_check=true, check_reason='친한스토어에 다음 공구 일정 없음 — 약사님이 직접 답변'.
+  이때 draft 는 반드시 "[약사님 직접 답변] " 으로 시작하고, 고객이 묻는 제품과 친한스토어에 잡힌 다음 일정이 없다는 사실(마지막 종료일이 있으면 함께)을 한 줄로 적습니다. 그 제품의 상시 할인 링크가 있으면 다음 줄에 '상시 할인 링크: 상품명 · 판매가 · 링크'를 붙여 약사님이 바로 쓸 수 있게 합니다. kind='공구', need_check=true, check_reason='친한스토어에 다음 공구 일정 없음 — 약사님이 직접 답변'.
 
 [안전]
 - 처방약 복용, 임신·수유, 소아, 간·신장 질환, 수술 전후, 심한 증상은 판단 기준에 따라 주의 문구와 진료·주치의 상담 권고를 넣습니다. 이런 경우 need_check=true.
@@ -281,10 +344,11 @@ function fmtDate(ms) {
   return new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
 }
 
-function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards, memo, guides }) {
+function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards, memo, guides, links }) {
   const parts = [`오늘 날짜(KST): ${kstToday()}`, `채널: ${channel}`];
   if (post) parts.push(`게시물 캡션(앞부분):\n${post}`);
   parts.push(`## 공구 일정 (친한스토어${GONGGU_HINT.test(question) ? ', 최근 120일 종료분 포함' : ', 진행중·예정만'})\n${gonggu || '(없음)'}`);
+  if (links && links.length) parts.push(`## 상시 할인 링크 (약사피셜 특가 링크 페이지 ${LINKS_PAGE} — 실시간, 이 링크만 사용)\n${links.map((l) => `- ${l.name} · ${l.price}${l.discount ? ` (${l.discount} 할인)` : ''} · ${l.link}`).join('\n')}`);
   if (cards && cards.length) parts.push(`## 정답 카드 (주제별 답변 기준)\n${cards.map((c) => `### [${c.status === 'confirmed' ? '확정' : '검토대기'}] ${c.topic}\n${c.body}`).join('\n\n')}`);
   parts.push(`## 약사님의 과거 답변 (관련도순, 1순위 근거)\n${cases.length ? cases.map((c, i) => `[${i + 1}] (${c.ch}, ${fmtDate(c.at)})\n고객: ${scrub(c.q).slice(0, 500)}\n약사: ${scrub(c.a).slice(0, 900)}`).join('\n\n') : '(관련 과거 답변 없음)'}`);
   if (guides && guides.items.length) parts.push(`## 공구템 사용설명서·오픈피드 (약사님이 직접 쓴 제품 안내 — 대상·용법·주의는 1순위, 지난 공구 날짜·가격은 무시)\n${guides.items.map((g) => `### ${g.product} — ${g.kind} · ${g.section}\n${g.text}`).join('\n\n')}`);
@@ -386,7 +450,8 @@ export async function generateDraft(env, type, id, by) {
     { type: 'text', text: BASE_RULES },
     { type: 'text', text: docs, cache_control: { type: 'ephemeral' } },
   ];
-  const user = buildUser({ ...t, cases, kb, gonggu, cards, guides });
+  const links = GONGGU_HINT.test(t.raw) ? await linksFor(db, t.raw, guides.matched) : [];
+  const user = buildUser({ ...t, cases, kb, gonggu, cards, guides, links });
   const ts = now();
   try {
     const { out, model, usage } = await callClaude(env, system, user);
@@ -411,7 +476,7 @@ export async function generateDraft(env, type, id, by) {
     throw e;
   }
   const d = await getDraft(db, type, id);
-  return { ...d, refs: { cards: cards.map((c) => c.topic), guides: guides.items.length, cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
+  return { ...d, refs: { cards: cards.map((c) => c.topic), guides: guides.items.length, links: links.length, cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
 }
 
 // 근무앱 상담 어시스턴트(yaksafficial-rag)용 근거 묶음 — Claude 호출 없음, 읽기만.
@@ -435,6 +500,7 @@ export async function assistContext(db, question) {
     cards,
     cases,
     guides: guides.items,
+    links: gongguAsk ? await linksFor(db, q, guides.matched) : [],
     gonggu_ask: gongguAsk,
     gonggu: gonggu || '',
     criteria: criteria && criteria.body ? String(criteria.body).slice(0, 6000) : '',
