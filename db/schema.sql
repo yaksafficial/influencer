@@ -176,6 +176,18 @@ CREATE TABLE IF NOT EXISTS kb_chunks (
 );
 CREATE INDEX IF NOT EXISTS idx_kb_chunks_product ON kb_chunks (product);
 
+-- 공구템 사용설명서(질문답)·오픈피드 조각 — 맥미니 guides.py (~/Documents 의 약사님 자료). 지난 공구 가격·날짜 줄은 제외됨
+CREATE TABLE IF NOT EXISTS kb_guides (
+  id        TEXT PRIMARY KEY,
+  product   TEXT NOT NULL,
+  aliases   TEXT,                     -- 쉼표 구분
+  kind      TEXT,                     -- 사용설명서 | 오픈피드
+  section   TEXT,                     -- 'Q. …' 또는 '오픈피드 n'
+  text      TEXT NOT NULL,
+  source    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_kb_guides_product ON kb_guides (product);
+
 -- 댓글·DM 답변 초안 (자동 발송 없음: 사람이 확인 후 전송)
 -- target_type: comment(댓글 id) | dm(participant_id). source_id: 초안을 만든 기준 글(댓글 id / 마지막 고객 메시지 id)
 CREATE TABLE IF NOT EXISTS drafts (

@@ -4,6 +4,8 @@
 //   { cards:  [{ key, topic, keywords, body, status }], cards_full: true }  ← 맥미니 옵시디언 '카드/' 전체 (없는 카드는 삭제)
 //   { chunks: [{ chunk_id, product, aliases, section, text }], chunks_full: true, chunks_part: n, chunks_total: n }
 //                                                                          ← 노션 2층 지식문서(약사피셜 RAG chunks.js)
+//   { guides: [{ id, product, aliases, kind, section, text, source }], guides_full: true, run, part, total }
+//                                                                          ← 맥미니 guides.py (공구템 사용설명서·오픈피드)
 // GET  /api/ig/knowledge   (로그인 세션) 문서·카드·지식 조각 현황
 //   (지식 조각만은 KB_SYNC_SECRET 으로도 받는다 — 약사피셜 RAG 저장소 GitHub Actions, chunks.js 가 바뀔 때)
 import { json, error, readJson, checkAgentAuth, checkKbSyncAuth, now, setSetting, getSetting, scrub } from './_lib.js';
@@ -23,7 +25,7 @@ export async function onRequestPost(context) {
   if (!auth.ok && !chunksOnly) return error(auth.message, auth.status);
   const db = context.env.DB;
   const b = await readJson(context.request);
-  if (chunksOnly) { delete b.docs; delete b.cards; }
+  if (chunksOnly) { delete b.docs; delete b.cards; delete b.guides; }
   const out = { ok: true };
 
   if (Array.isArray(b.docs)) {
@@ -100,6 +102,38 @@ export async function onRequestPost(context) {
     out.chunks = chunks.length;
   }
 
+  // 공구템 사용설명서·오픈피드 조각 (맥미니 guides.py). 여러 번 나눠 받고 마지막에 이번 묶음에 없던 조각 삭제.
+  if (Array.isArray(b.guides) && !chunksOnly) {
+    const guides = b.guides.filter((g) => g && g.id && g.product && g.text).slice(0, 400).map((g) => ({
+      id: String(g.id).slice(0, 40), product: String(g.product).slice(0, 120), aliases: String(g.aliases || '').slice(0, 300),
+      kind: String(g.kind || '').slice(0, 20), section: String(g.section || '').slice(0, 200), text: String(g.text).slice(0, 4000),
+      source: String(g.source || '').slice(0, 120),
+    }));
+    out.guides_written = await upsertJson(db, `
+      INSERT INTO kb_guides (id, product, aliases, kind, section, text, source)
+      SELECT json_extract(value,'$.id'), json_extract(value,'$.product'), json_extract(value,'$.aliases'), json_extract(value,'$.kind'),
+             json_extract(value,'$.section'), json_extract(value,'$.text'), json_extract(value,'$.source')
+      FROM json_each(?1) WHERE ?2 IS NOT NULL
+      ON CONFLICT(id) DO UPDATE SET product = excluded.product, aliases = excluded.aliases, kind = excluded.kind,
+        section = excluded.section, text = excluded.text, source = excluded.source
+      WHERE kb_guides.product IS NOT excluded.product OR kb_guides.aliases IS NOT excluded.aliases OR kb_guides.source IS NOT excluded.source
+    `, guides);
+    if (b.guides_full) {
+      const run = String(b.run || '');
+      const seenKey = `guides_seen_${run}`;
+      const prev = run ? JSON.parse((await getSetting(db, seenKey)) || '[]') : [];
+      const seen = prev.concat(guides.map((g) => g.id));
+      if (!run || Number(b.part) >= Number(b.total)) {
+        const r = await db.prepare('DELETE FROM kb_guides WHERE id NOT IN (SELECT value FROM json_each(?))').bind(JSON.stringify(seen)).run();
+        out.guides_deleted = (r.meta && r.meta.changes) || 0;
+        if (run) await db.prepare('DELETE FROM settings WHERE key = ?').bind(seenKey).run();
+      } else {
+        await setSetting(db, seenKey, JSON.stringify(seen));
+      }
+    }
+    out.guides = guides.length;
+  }
+
   // 상담 사례(질문→답변 쌍, 비식별) — AI 초안이 DM 과거 답변을 찾는 곳. 맥미니 cases.jsonl 전체를 나눠 받는다.
   if (Array.isArray(b.cases) && !chunksOnly) {
     const cases = b.cases.filter((c) => c && c.id && c.q && c.a).map((c) => ({
@@ -136,5 +170,6 @@ export async function onRequestGet(context) {
   const docs = (await db.prepare('SELECT key, title, length(body) AS chars, updated_at FROM kb_docs').all()).results;
   const cards = (await db.prepare('SELECT status, COUNT(*) AS n FROM kb_cards GROUP BY status').all()).results;
   const chunks = await db.prepare('SELECT COUNT(*) AS n, COUNT(DISTINCT product) AS products FROM kb_chunks').first();
-  return json({ ok: true, docs, cards, chunks, chunks_synced_at: Number(await getSetting(db, 'chunks_synced_at')) || null });
+  const guides = await db.prepare('SELECT COUNT(*) AS n, COUNT(DISTINCT product) AS products FROM kb_guides').first();
+  return json({ ok: true, docs, cards, chunks, guides, chunks_synced_at: Number(await getSetting(db, 'chunks_synced_at')) || null });
 }

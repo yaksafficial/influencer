@@ -40,7 +40,7 @@ influencer/
 │       ├── _draft.js, draft.js, knowledge.js, cards/propose.js ← AI 답변 초안·정답 카드
 │       ├── profile.js        ← 고객메모 (DM 상대 건강 이력 AI 정리)
 │       ├── dm-import.js      ← 인스타 내보내기 DM 과거 기록 넣기 (맥미니)
-│       ├── assist-context.js ← 근무앱 상담 어시스턴트(RAG 앱)용 근거 묶음
+│       ├── assist-context.js ← 근무앱 상담 어시스턴트(RAG 앱)용 근거 묶음 (카드·과거 답변·사용설명서·공구)
 │       └── kits.js, staff.js, log.js, auth/*
 ├── event-prompt.md           ← 당첨자폼 상세 스펙 (참조용)
 ├── CLAUDE.md                 ← 이 파일
@@ -130,6 +130,7 @@ influencer/
   - DM 과거 답변 검색은 원본 messages 가 아니라 kb_cases(질문→답변 쌍, 서버에서 scrub)에서 — 맥미니 `cards.py` 가 매일 cases.jsonl 질문형 전체를 `knowledge` 로 올림(`cases_full`, 300개씩). messages 가 수만 건이라 초안마다 훑으면 D1 읽기 한도(하루 500만) 위험
   - 내보내기 DM 의 자동 발송 문구(같은 문장 4회 이상)는 source='import_auto' — 스레드에 [자동 발송]으로 흐리게, 고객메모·AI 는 제외. 상담 메시지 먼저 넣고 자동 발송 기록은 나중에
   - 정답 카드에 내보내기 과거 DM(kind 'DM과거', 2,428건)을 쓰려면 맥미니 `~/.config/yaksa/cards_dyi_ok` 파일 생성(비용 약 2~3만원, 약사 승인 후)
+- 공구템 사용설명서·오픈피드 (D1 `kb_guides`): 맥미니 `~/Documents/공구템 사용설명서/`(질문답)·`~/Documents/오픈피드/`(미리캔버스에서 옮긴 약사님 자료)를 `guides.py`(cases_sync 끝, 매일 23:40)가 조각(Q 하나 = 조각, 오픈피드는 1,500자 묶음, 지난 공구 가격·날짜 줄 제외, 중복 제거)으로 만들어 `POST /api/ig/knowledge`(`guides`, `guides_full`)로 올림. 파일 제목 → 제품명·별칭은 guides.py `PRODUCTS` 표(새 제품 파일을 넣으면 여기에 한 줄 추가). AI 초안·근무앱 어시스턴트가 별칭으로 제품을 찾아 대상·용법·주의를 1순위 근거로 사용
 - 근무앱 상담 어시스턴트 연결 (`assist-context.js`): 약사피셜 RAG 앱(yaksafficial-rag, Vercel) `api/ask.js` 가 질문마다 `POST /api/ig/assist-context`(Bearer `ASSIST_SECRET`, 읽기 전용·세션 예외)로 정답 카드·비식별 과거 답변·공구 일정(공구 질문일 때)·판단 기준을 받아 노션 청크와 함께 Claude 에 넘김. Vercel 환경변수 `ASSIST_SECRET` 이 없거나 4초 내 응답이 없으면 예전처럼 청크만 사용. 값 사본: 맥미니 `~/.config/yaksa/assist_secret.txt`
 - 고객메모 (`profile.js`, D1 `customer_profiles`): DM 스레드 상단 [🗂 고객메모] — 대화(자동 발송 제외)를 읽어 요약·기저 질환·병원약·영양제·불편 증상·가족(관계만)·주의를 연-월과 함께 정리. 이름·아이디·연락처·주소·주문번호는 저장 안 함. 대화를 열 때 메시지 수가 바뀌었으면 자동 갱신(기존 메모 + 새 메시지만 보내는 증분, 하루 150건 상한), [다시 정리]는 전체 재작성. DM AI 초안에 이 메모가 함께 들어감. 비용 실측: 176메시지 대화 1회 약 170원
   - drafts.used_at: [넣기]를 누른 시각 → 학습 루프에서 초안과 실제 보낸 답 비교용

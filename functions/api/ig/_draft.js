@@ -126,6 +126,40 @@ async function knowledge(db, text, terms, caption) {
   return { matched, chunks: picked };
 }
 
+// 공구템 사용설명서·오픈피드 (kb_guides): 질문(없으면 게시물 캡션)에 나온 제품의 조각 중 질문과 관련 높은 것
+async function guidesFor(db, text, terms, caption) {
+  const prods = (await db.prepare('SELECT product, MAX(aliases) AS aliases FROM kb_guides GROUP BY product').all()).results;
+  if (!prods.length) return { matched: [], items: [] };
+  // 별칭(guides.py 에서 손으로 정한 것)과 제품명 전체로만 찾는다 — 브랜드명(닥터체크 등)만으로 여러 제품이 걸리지 않게
+  const find = (src) => {
+    const t = norm(src);
+    if (!t) return [];
+    return prods.map((p) => {
+      const names = [p.product, ...String(p.aliases || '').split(',')].map((x) => norm(x)).filter((x) => x.length >= 2);
+      const hit = names.filter((n) => t.includes(n)).sort((a, b) => b.length - a.length)[0];
+      return hit ? { product: p.product, len: hit.length } : null;
+    }).filter(Boolean).sort((a, b) => b.len - a.len).map((x) => x.product);
+  };
+  let matched = find(text);
+  if (!matched.length) matched = find(String(caption || '').slice(0, 300));
+  if (!matched.length) return { matched: [], items: [] };
+  matched = matched.slice(0, 3);
+  const rows = (await db.prepare(`SELECT product, kind, section, text FROM kb_guides WHERE product IN (${matched.map(() => '?').join(',')})`)
+    .bind(...matched).all()).results;
+  const scored = rows.map((r) => ({ ...r, score: scoreText(r.section, terms) * 2 + scoreText(r.text, terms) + (r.kind === '사용설명서' ? 0.5 : 0) }))
+    .sort((a, b) => b.score - a.score);
+  const items = [];
+  let size = 0, feeds = 0;
+  for (const r of scored) {
+    if (items.length >= 8 || size > 7000) break;
+    if (r.kind === '오픈피드') { if (feeds >= 1) continue; feeds++; }
+    const body = r.text.length > 1800 ? r.text.slice(0, 1800) + '…' : r.text;
+    items.push({ product: r.product, kind: r.kind, section: r.section, text: body });
+    size += body.length;
+  }
+  return { matched, items };
+}
+
 function kstToday() {
   return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 }
@@ -189,6 +223,7 @@ const BASE_RULES = `당신은 인스타그램 계정 '약사피셜'(명훈약사
 [근거 우선순위]
 0. '정답 카드' 중 [확정] 카드는 약사가 검토한 최신 답변 기준입니다. 질문 주제에 맞으면 무엇보다 먼저 그 판단 방향·수치·주의를 따릅니다. [검토대기] 카드는 과거 답변을 요약한 것이라 1번과 같은 무게로 씁니다.
 1. '약사님의 과거 답변'이 질문과 같은 주제를 다루면 그 답변의 방향·판단·권장량을 그대로 따릅니다. 이것이 1순위입니다.
+1-1. '공구템 사용설명서·오픈피드'는 약사님이 직접 쓴 공식 제품 안내입니다. 섭취 대상·용법·시간·연령·임신수유·주의는 과거 답변과 같은 1순위로 따르고, 고객이 그 제품을 물을 때 제품을 고른 이유(원료·제형·함량)를 설명하는 근거로 씁니다. 이 자료 안의 지난 공구 날짜·가격·구성은 쓰지 마세요.
 2. 과거 답변이 없거나 부족하면 '판단 기준'과 '제품 지식 문서'를 따릅니다.
 3. 둘 다 없으면 지어내지 마세요. 확인 후 안내드리겠다는 짧은 답을 쓰고 need_check=true, check_reason에 무엇을 확인해야 하는지 씁니다.
 - 예외: '판단 기준'에서 '약사 확정'이라고 적힌 항목은 최신 기준이므로 과거 답변보다 우선합니다. 질문의 뉘앙스가 어느 항목에 해당하는지 구분해서 적용하세요.
@@ -220,7 +255,7 @@ const SCHEMA = {
   properties: {
     kind: { type: 'string', enum: ['공구', '상담', '자료요청', '인사', '기타'] },
     draft: { type: 'string', description: '고객에게 보낼 답변 초안 (한국어)' },
-    basis: { type: 'array', items: { type: 'string', enum: ['정답카드', '과거답변', '지식문서', '판단기준', '공구데이터'] } },
+    basis: { type: 'array', items: { type: 'string', enum: ['정답카드', '과거답변', '사용설명서', '지식문서', '판단기준', '공구데이터'] } },
     need_check: { type: 'boolean', description: '약사가 내용을 꼭 확인해야 하면 true' },
     check_reason: { type: 'string', description: '확인이 필요한 이유 (없으면 빈 문자열)' },
   },
@@ -236,12 +271,13 @@ function fmtDate(ms) {
   return new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
 }
 
-function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards, memo }) {
+function buildUser({ channel, question, thread, post, cases, kb, gonggu, cards, memo, guides }) {
   const parts = [`오늘 날짜(KST): ${kstToday()}`, `채널: ${channel}`];
   if (post) parts.push(`게시물 캡션(앞부분):\n${post}`);
   parts.push(`## 공구 일정 (친한스토어${GONGGU_HINT.test(question) ? ', 최근 120일 종료분 포함' : ', 진행중·예정만'})\n${gonggu || '(없음)'}`);
   if (cards && cards.length) parts.push(`## 정답 카드 (주제별 답변 기준)\n${cards.map((c) => `### [${c.status === 'confirmed' ? '확정' : '검토대기'}] ${c.topic}\n${c.body}`).join('\n\n')}`);
   parts.push(`## 약사님의 과거 답변 (관련도순, 1순위 근거)\n${cases.length ? cases.map((c, i) => `[${i + 1}] (${c.ch}, ${fmtDate(c.at)})\n고객: ${scrub(c.q).slice(0, 500)}\n약사: ${scrub(c.a).slice(0, 900)}`).join('\n\n') : '(관련 과거 답변 없음)'}`);
+  if (guides && guides.items.length) parts.push(`## 공구템 사용설명서·오픈피드 (약사님이 직접 쓴 제품 안내 — 대상·용법·주의는 1순위, 지난 공구 날짜·가격은 무시)\n${guides.items.map((g) => `### ${g.product} — ${g.kind} · ${g.section}\n${g.text}`).join('\n\n')}`);
   parts.push(`## 제품 지식 문서 (2순위 근거)\n${kb.chunks.length ? kb.chunks.map((c) => `### ${c.product} — ${c.section}\n${c.text}`).join('\n\n') : '(관련 문서 없음)'}`);
   if (memo) parts.push(`## 이 고객의 상담 이력 (고객 메모 — 복용약·질환·주의사항을 답변에 반영하고, 상충하면 need_check)\n${memo}`);
   if (thread) parts.push(`## 이 ${channel === '댓글' ? '댓글 묶음' : 'DM 대화'}의 앞선 흐름 (이미 답한 내용은 반복하지 말고 새 질문에 답하세요)\n${thread}`);
@@ -326,12 +362,13 @@ export async function generateDraft(env, type, id, by) {
   if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY 가 설정되지 않았습니다.');
   const t = type === 'dm' ? await dmTarget(db, String(id)) : await commentTarget(db, String(id));
   const terms = extractTerms(t.raw);
-  const [allCases, kb, gonggu, docs, cards] = await Promise.all([
+  const [allCases, kb, gonggu, docs, cards, guides] = await Promise.all([
     pastCases(db, terms, t.exclude),
     knowledge(db, t.raw, terms, t.post),
     gongguContext(db, GONGGU_HINT.test(t.raw)),
     kbDocs(db),
     cardsFor(db, t.raw, terms),
+    guidesFor(db, t.raw, terms, t.post),
   ]);
   // 맞는 카드가 있으면 원 사례는 줄인다 (카드가 이미 그 사례들의 요약)
   const cases = cards.length ? allCases.slice(0, 4) : allCases;
@@ -339,7 +376,7 @@ export async function generateDraft(env, type, id, by) {
     { type: 'text', text: BASE_RULES },
     { type: 'text', text: docs, cache_control: { type: 'ephemeral' } },
   ];
-  const user = buildUser({ ...t, cases, kb, gonggu, cards });
+  const user = buildUser({ ...t, cases, kb, gonggu, cards, guides });
   const ts = now();
   try {
     const { out, model, usage } = await callClaude(env, system, user);
@@ -364,7 +401,7 @@ export async function generateDraft(env, type, id, by) {
     throw e;
   }
   const d = await getDraft(db, type, id);
-  return { ...d, refs: { cards: cards.map((c) => c.topic), cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
+  return { ...d, refs: { cards: cards.map((c) => c.topic), guides: guides.items.length, cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
 }
 
 // 근무앱 상담 어시스턴트(yaksafficial-rag)용 근거 묶음 — Claude 호출 없음, 읽기만.
@@ -373,11 +410,12 @@ export async function assistContext(db, question) {
   const q = String(question || '').slice(0, 1000);
   const terms = extractTerms(q);
   const gongguAsk = GONGGU_HINT.test(q);
-  const [cards, allCases, gonggu, criteria] = await Promise.all([
+  const [cards, allCases, gonggu, criteria, guides] = await Promise.all([
     cardsFor(db, q, terms),
     pastCases(db, terms, {}),
     gongguContext(db, gongguAsk),
     db.prepare("SELECT body FROM kb_docs WHERE key = 'criteria'").first(),
+    guidesFor(db, q, terms, ''),
   ]);
   const cases = (cards.length ? allCases.slice(0, 4) : allCases.slice(0, 6)).map((c) => ({
     ch: c.ch, date: fmtDate(c.at), q: scrub(c.q).slice(0, 500), a: scrub(c.a).slice(0, 900),
@@ -386,6 +424,7 @@ export async function assistContext(db, question) {
     today: kstToday(),
     cards,
     cases,
+    guides: guides.items,
     gonggu_ask: gongguAsk,
     gonggu: gonggu || '',
     criteria: criteria && criteria.body ? String(criteria.body).slice(0, 6000) : '',
