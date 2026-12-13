@@ -55,6 +55,14 @@ export function checkKbSyncAuth(env, request) {
   return !!(secret && given && timingSafeEqual(given, secret));
 }
 
+// 근무앱 상담 어시스턴트(yaksafficial-rag, Vercel) 전용 키. 근거 묶음 읽기(/api/ig/assist-context)만 가능.
+export function checkAssistAuth(env, request) {
+  const secret = env.ASSIST_SECRET;
+  const auth = request.headers.get('Authorization') || '';
+  const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  return !!(secret && given && timingSafeEqual(given, secret));
+}
+
 export function checkAgentAuth(env, request) {
   const secret = env.GONGGU_RELAY_SECRET;
   if (!secret) return { ok: false, status: 500, message: '서버에 GONGGU_RELAY_SECRET 이 설정되지 않았습니다.' };

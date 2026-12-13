@@ -367,6 +367,31 @@ export async function generateDraft(env, type, id, by) {
   return { ...d, refs: { cards: cards.map((c) => c.topic), cases: cases.length, chunks: kb.chunks.length, products: kb.matched.slice(0, 6) } };
 }
 
+// 근무앱 상담 어시스턴트(yaksafficial-rag)용 근거 묶음 — Claude 호출 없음, 읽기만.
+// 제품 지식(kb_chunks)은 RAG 앱이 자체 검색하므로 카드·과거 답변·공구 일정·판단 기준만 준다.
+export async function assistContext(db, question) {
+  const q = String(question || '').slice(0, 1000);
+  const terms = extractTerms(q);
+  const gongguAsk = GONGGU_HINT.test(q);
+  const [cards, allCases, gonggu, criteria] = await Promise.all([
+    cardsFor(db, q, terms),
+    pastCases(db, terms, {}),
+    gongguContext(db, gongguAsk),
+    db.prepare("SELECT body FROM kb_docs WHERE key = 'criteria'").first(),
+  ]);
+  const cases = (cards.length ? allCases.slice(0, 4) : allCases.slice(0, 6)).map((c) => ({
+    ch: c.ch, date: fmtDate(c.at), q: scrub(c.q).slice(0, 500), a: scrub(c.a).slice(0, 900),
+  }));
+  return {
+    today: kstToday(),
+    cards,
+    cases,
+    gonggu_ask: gongguAsk,
+    gonggu: gonggu || '',
+    criteria: criteria && criteria.body ? String(criteria.body).slice(0, 6000) : '',
+  };
+}
+
 // 웹훅에서 부르는 자동 초안: 질문처럼 보이는 고객 댓글만, 하루 상한 안에서. 실패는 조용히 기록만.
 export async function autoDraftComment(env, commentId, text) {
   try {
